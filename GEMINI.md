@@ -37,3 +37,7 @@
 ## 6. 보안 규칙
 - `.env` 및 모든 API 키·자격 증명 파일은 반드시 `.gitignore`에 포함하여 GitHub 등 원격 저장소에 절대 업로드되지 않도록 한다.
 - 환경 변수 예시가 필요한 경우 실제 비밀 값이 포함되지 않은 `.env.example` 템플릿만 커밋한다.
+
+## 7. iOS / SwiftUI 스킬 준수 규칙
+- 앞으로 `/TravelMission`의 모든 SwiftUI 화면을 작성·수정할 때는 `.agents/skills/swiftui-expert-skill`과 `.agents/skills/ios-design-agent-skill` 규칙을 함께 준수한다.
+- 버튼, 토글, 카드 전환 등 사용자 상호작용(애니메이션·햅틱)을 구현할 때는 `.agents/skills/swiftui-microinteractions` 스킬 규칙을 적용한다.
