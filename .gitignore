@@ -1,0 +1,102 @@
+# ==========================================
+# Security: Environment Variables & API Keys
+# ==========================================
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p8
+*.p12
+*.cer
+*.cert
+*.mobileprovision
+*secret*
+*secrets*
+*credential*
+*credentials*
+*api_key*
+*apikey*
+Secrets.swift
+Secrets.xcconfig
+Config.local.xcconfig
+GoogleService-Info.plist
+
+# ==========================================
+# Python (/backend)
+# ==========================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.venv/
+venv/
+ENV/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ==========================================
+# Swift / Xcode (/TravelMission)
+# ==========================================
+DerivedData/
+.build/
+.swiftpm/xcode/package.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+*.moved-aside
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xccheckout
+timeline.xctimeline
+playground.xcworkspace
+
+# ==========================================
+# Media / FFmpeg Temporary Outputs
+# ==========================================
+tmp/
+temp/
+*.tmp
+
+# ==========================================
+# OS & IDE
+# ==========================================
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+.vscode/
+.idea/
+*.swp
+*.swo
