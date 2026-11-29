@@ -1,0 +1,202 @@
+import SwiftUI
+
+struct RouteRecommendationView: View {
+    @State private var viewModel: RouteRecommendationViewModel
+    @State private var sheetDetent: RouteSheetDetent = .half
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        initialRoute: RoutePlan,
+        routeService: any RoutePlanning = RouteAPIService()
+    ) {
+        _viewModel = State(
+            initialValue: RouteRecommendationViewModel(
+                initialRoute: initialRoute,
+                routeService: routeService
+            )
+        )
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let currentDay = viewModel.currentDay
+
+            ZStack(alignment: .bottom) {
+                // 상단 전체 Apple MapKit (선택된 일차의 번호 마커 + Polyline 실시간 갱신)
+                RouteMapView(
+                    stops: currentDay.stops,
+                    polylineCoordinates: currentDay.polylineCoordinates,
+                    selectedPlaceID: viewModel.selectedPlaceID,
+                    cameraFitTrigger: viewModel.cameraFitTrigger,
+                    sheetHeightFraction: sheetDetent.heightFraction,
+                    onSelectStop: { stop in
+                        withAnimation(selectionSpring) {
+                            viewModel.selectStop(stop)
+                        }
+                    }
+                )
+                .ignoresSafeArea(edges: .bottom)
+
+                // 우상단 전체 동선 보기 버튼 + 교체 토스트
+                VStack {
+                    HStack {
+                        Spacer()
+
+                        Button {
+                            viewModel.recenterMap()
+                        } label: {
+                            Image(systemName: "scope")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 40, height: 40)
+                                .background(.regularMaterial, in: Circle())
+                                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        }
+                        .buttonStyle(.tactileSelection)
+                        .accessibilityLabel("현재 일차 동선 한눈에 보기")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+
+                    if let notice = viewModel.lastSwapNotice {
+                        SwapResultToast(
+                            notice: notice,
+                            onUndo: {
+                                withAnimation(swapSpring) {
+                                    viewModel.undoLastSwap()
+                                }
+                            }
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .move(edge: .top).combined(with: .opacity)
+                        )
+                    }
+
+                    Spacer()
+                }
+                .animation(swapSpring, value: viewModel.lastSwapNotice)
+
+                // 하단 Safe Area 끝까지 밀착되는 드래그 시트 + 일차 전환 칩
+                DraggableRouteSheet(
+                    route: viewModel.route,
+                    currentDay: currentDay,
+                    selectedDayIndex: viewModel.selectedDayIndex,
+                    selectedPlaceID: viewModel.selectedPlaceID,
+                    swappingStopIndex: viewModel.swappingStopIndex,
+                    isLiveOptimized: viewModel.isLiveOptimized,
+                    detent: $sheetDetent,
+                    containerHeight: geometry.size.height,
+                    bottomSafeAreaInset: geometry.safeAreaInsets.bottom,
+                    onSelectDay: { dayIndex in
+                        withAnimation(selectionSpring) {
+                            viewModel.selectDay(at: dayIndex)
+                        }
+                    },
+                    onSelectStop: { stop in
+                        withAnimation(selectionSpring) {
+                            viewModel.selectStop(stop)
+                        }
+                    },
+                    onSwapStop: { index in
+                        Task {
+                            await viewModel.swapStop(at: index)
+                        }
+                    }
+                )
+            }
+            .animation(swapSpring, value: currentDay.id)
+        }
+        .navigationTitle(viewModel.route.totalDays > 1 ? "AI 추천 동선 · \(viewModel.route.totalDays)일" : "AI 추천 동선")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+    }
+
+    private var selectionSpring: Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.15)
+            : .spring(response: 0.34, dampingFraction: 0.78)
+    }
+
+    private var swapSpring: Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.18)
+            : .spring(response: 0.40, dampingFraction: 0.78)
+    }
+}
+
+// MARK: - 교체 완료 피드백 토스트
+
+private struct SwapResultToast: View {
+    let notice: SwapToastNotice
+    let onUndo: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                .font(.title3)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(notice.previousName) → \(notice.newName)")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Text(notice.detourDescription)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button("되돌리기", action: onUndo)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(Color.accentColor)
+                .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 680)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+    }
+}
+
+// MARK: - Xcode Previews
+
+#Preview("2박 3일 대중교통 (라이트)") {
+    NavigationStack {
+        RouteRecommendationView(
+            initialRoute: LocalRouteFallbackPlanner.previewSampleRoute(
+                transport: .publicTransit,
+                duration: .twoNightsThreeDays,
+                partySize: .duo,
+                relationship: .coupleDate
+            ),
+            routeService: PreviewRouteAPIService()
+        )
+    }
+}
+
+#Preview("다크 모드 · 1박 2일 자동차") {
+    NavigationStack {
+        RouteRecommendationView(
+            initialRoute: LocalRouteFallbackPlanner.previewSampleRoute(
+                transport: .car,
+                duration: .oneNightTwoDays,
+                partySize: .smallGroup,
+                relationship: .familyTrip
+            ),
+            routeService: PreviewRouteAPIService()
+        )
+    }
+    .preferredColorScheme(.dark)
+}

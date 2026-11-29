@@ -117,16 +117,20 @@ struct TravelSetupView: View {
                 completedStepCount: viewModel.completedStepCount,
                 totalStepCount: viewModel.totalStepCount,
                 isReadyToStart: viewModel.isReadyToStart,
+                isLoading: viewModel.isRecommendingRoute,
                 onSubmit: {
                     haptics.playSuccessConfirm()
-                    viewModel.submitSetup()
+                    Task {
+                        await viewModel.requestRecommendedRoute()
+                    }
                 }
             )
         }
-        .sheet(item: $viewModel.completedConfiguration) { configuration in
-            TravelSetupSummarySheet(configuration: configuration)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
+        .navigationDestination(item: $viewModel.recommendedRoute) { route in
+            RouteRecommendationView(
+                initialRoute: route,
+                routeService: viewModel.routeService
+            )
         }
         .task {
             await viewModel.loadRegionsIfNeeded()
@@ -150,18 +154,26 @@ struct TravelSetupView: View {
 
 #Preview("초기 화면 (라이트)") {
     NavigationStack {
-        TravelSetupView(viewModel: TravelSetupViewModel(regionService: PreviewRegionAPIService()))
+        TravelSetupView(
+            viewModel: TravelSetupViewModel(
+                regionService: PreviewRegionAPIService(),
+                routeService: PreviewRouteAPIService()
+            )
+        )
     }
 }
 
 #Preview("선택 완료 상태") {
-    let previewVM = TravelSetupViewModel(regionService: PreviewRegionAPIService())
+    let previewVM = TravelSetupViewModel(
+        regionService: PreviewRegionAPIService(),
+        routeService: PreviewRouteAPIService()
+    )
     previewVM.selectedTransport = .publicTransit
     previewVM.selectedDuration = .oneNightTwoDays
     previewVM.selectedPartySize = .duo
     previewVM.selectedRelationship = .coupleDate
     previewVM.regionSelectionMode = .random
-    previewVM.selectedRegion = PilotRegion.fallbackSeedRegions[1]
+    previewVM.selectedRegion = PilotRegion.fallbackSeedRegions[0]
 
     return NavigationStack {
         TravelSetupView(viewModel: previewVM)
@@ -169,7 +181,10 @@ struct TravelSetupView: View {
 }
 
 #Preview("다크 모드 · 직접 권역 선택") {
-    let previewVM = TravelSetupViewModel(regionService: PreviewRegionAPIService())
+    let previewVM = TravelSetupViewModel(
+        regionService: PreviewRegionAPIService(),
+        routeService: PreviewRouteAPIService()
+    )
     previewVM.selectedTransport = .walking
     previewVM.selectedDuration = .dayTrip
     previewVM.selectedPartySize = .solo

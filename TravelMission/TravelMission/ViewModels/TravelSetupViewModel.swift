@@ -33,15 +33,20 @@ final class TravelSetupViewModel {
     private(set) var regions: [PilotRegion] = PilotRegion.fallbackSeedRegions
     private(set) var dataSourceState: RegionDataSourceState = .idle
     private(set) var randomRollCount: Int = 0
-    private(set) var submissionCount: Int = 0
+    private(set) var isRecommendingRoute: Bool = false
 
-    // MARK: - 완료 시트 상태
-    var completedConfiguration: TravelSetupConfiguration?
+    // MARK: - 다음 화면(AI 추천 동선) 네비게이션 상태
+    var recommendedRoute: RoutePlan?
 
     private let regionService: any RegionFetching
+    let routeService: any RoutePlanning
 
-    init(regionService: any RegionFetching = RegionAPIService()) {
+    init(
+        regionService: any RegionFetching = RegionAPIService(),
+        routeService: any RoutePlanning = RouteAPIService()
+    ) {
         self.regionService = regionService
+        self.routeService = routeService
     }
 
     // MARK: - 파생 상태
@@ -115,8 +120,9 @@ final class TravelSetupViewModel {
         regionSelectionMode = mode
     }
 
-    func submitSetup() {
+    func requestRecommendedRoute() async {
         guard
+            !isRecommendingRoute,
             let transport = selectedTransport,
             let duration = selectedDuration,
             let partySize = selectedPartySize,
@@ -124,8 +130,7 @@ final class TravelSetupViewModel {
             let region = selectedRegion
         else { return }
 
-        submissionCount += 1
-        completedConfiguration = TravelSetupConfiguration(
+        let configuration = TravelSetupConfiguration(
             transport: transport,
             duration: duration,
             partySize: partySize,
@@ -133,6 +138,16 @@ final class TravelSetupViewModel {
             regionSelectionMode: regionSelectionMode,
             region: region
         )
+
+        isRecommendingRoute = true
+        defer { isRecommendingRoute = false }
+
+        do {
+            let route = try await routeService.recommendRoute(for: configuration)
+            recommendedRoute = route
+        } catch {
+            recommendedRoute = LocalRouteFallbackPlanner.recommend(for: configuration)
+        }
     }
 
     func resetAll() {
@@ -142,6 +157,6 @@ final class TravelSetupViewModel {
         selectedRelationship = nil
         regionSelectionMode = .random
         selectedRegion = nil
-        completedConfiguration = nil
+        recommendedRoute = nil
     }
 }

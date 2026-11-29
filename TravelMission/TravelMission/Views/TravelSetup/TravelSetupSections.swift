@@ -726,6 +726,7 @@ struct TravelSetupBottomBar: View {
     let completedStepCount: Int
     let totalStepCount: Int
     let isReadyToStart: Bool
+    let isLoading: Bool
     let onSubmit: () -> Void
 
     var body: some View {
@@ -740,17 +741,25 @@ struct TravelSetupBottomBar: View {
 
             Button(action: onSubmit) {
                 HStack(spacing: 8) {
-                    Text(
-                        isReadyToStart
-                            ? "이 조건으로 미션 여행 시작하기"
-                            : "조건을 모두 선택해 주세요 (\(completedStepCount)/\(totalStepCount))"
-                    )
-                    .font(.headline)
+                    if isLoading {
+                        ProgressView()
+                            .tint(.white)
+                            .controlSize(.small)
+                        Text("최적 동선 계산 중...")
+                            .font(.headline)
+                    } else {
+                        Text(
+                            isReadyToStart
+                                ? "AI 동선 추천받기"
+                                : "조건을 모두 선택해 주세요 (\(completedStepCount)/\(totalStepCount))"
+                        )
+                        .font(.headline)
 
-                    if isReadyToStart {
-                        Image(systemName: "arrow.right")
-                            .font(.subheadline.weight(.semibold))
-                            .accessibilityHidden(true)
+                        if isReadyToStart {
+                            Image(systemName: "arrow.right")
+                                .font(.subheadline.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
                 .foregroundStyle(.white)
@@ -763,7 +772,7 @@ struct TravelSetupBottomBar: View {
                 )
             }
             .buttonStyle(.tactileSelection)
-            .disabled(!isReadyToStart)
+            .disabled(!isReadyToStart || isLoading)
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)

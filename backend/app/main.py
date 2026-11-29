@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import get_settings
-from app.routers import regions
+from app.routers import regions, routes
 
 settings = get_settings()
 
@@ -36,3 +36,4 @@ def health_check() -> dict[str, str]:
 
 
 app.include_router(regions.router, prefix=settings.api_v1_prefix)
+app.include_router(routes.router)

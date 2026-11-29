@@ -1,0 +1,513 @@
+import SwiftUI
+
+enum RouteSheetDetent: CaseIterable, Equatable {
+    case compact
+    case half
+    case expanded
+
+    var heightFraction: CGFloat {
+        switch self {
+        case .compact: 0.28
+        case .half: 0.50
+        case .expanded: 0.85
+        }
+    }
+}
+
+struct DraggableRouteSheet: View {
+    let route: RoutePlan
+    let currentDay: DayRoute
+    let selectedDayIndex: Int
+    let selectedPlaceID: String?
+    let swappingStopIndex: Int?
+    let isLiveOptimized: Bool
+    @Binding var detent: RouteSheetDetent
+    let containerHeight: CGFloat
+    let bottomSafeAreaInset: CGFloat
+    let onSelectDay: (Int) -> Void
+    let onSelectStop: (RouteStopItem) -> Void
+    let onSwapStop: (Int) -> Void
+
+    @State private var dragTranslation: CGFloat = 0
+    @State private var lastCrossedDetent: RouteSheetDetent?
+    @Namespace private var dayTabNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let haptics = HapticsManager.shared
+
+    private var currentHeight: CGFloat {
+        let base = containerHeight * detent.heightFraction
+        let proposed = base - dragTranslation
+        let minH = containerHeight * RouteSheetDetent.compact.heightFraction * 0.88
+        let maxH = containerHeight * RouteSheetDetent.expanded.heightFraction * 1.02
+        return min(max(proposed, minH), maxH)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 드래그 핸들 + 일차 전환 칩 + 요약 헤더
+            sheetHeader
+                .contentShape(Rectangle())
+                .gesture(sheetDragGesture)
+
+            Rectangle()
+                .fill(Color(.separator).opacity(0.4))
+                .frame(height: 0.5)
+
+            // 타임라인 리스트
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        if let note = route.note {
+                            HStack(spacing: 8) {
+                                Image(systemName: "info.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+
+                                Text(note)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(
+                                Color(.secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
+                            .padding(.bottom, 14)
+                        }
+
+                        ForEach(Array(currentDay.stops.enumerated()), id: \.element.order) { index, stop in
+                            TimelineStopRow(
+                                stop: stop,
+                                transport: route.transport,
+                                isFirst: index == 0,
+                                isLast: index == currentDay.stops.count - 1,
+                                isSelected: selectedPlaceID == stop.place.id,
+                                isSwapping: swappingStopIndex == index,
+                                isAnySwapping: swappingStopIndex != nil,
+                                onSelect: { onSelectStop(stop) },
+                                onSwap: { onSwapStop(index) }
+                            )
+                            .id(stop.place.id)
+                        }
+                    }
+                    .frame(maxWidth: 680)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, max(bottomSafeAreaInset, 16) + 20)
+                }
+                .onChange(of: selectedPlaceID) { _, newID in
+                    guard let newID else { return }
+                    if reduceMotion {
+                        proxy.scrollTo(newID, anchor: .center)
+                    } else {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                            proxy.scrollTo(newID, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(height: max(currentHeight, 190))
+        .frame(maxWidth: .infinity)
+        .background {
+            // 하단 Safe Area 끝까지 완전히 밀착시켜 지도가 아래로 비치지 않도록 처리
+            UnevenRoundedRectangle(
+                topLeadingRadius: 24,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: 24,
+                style: .continuous
+            )
+            .fill(Color(.systemGroupedBackground))
+            .shadow(color: .black.opacity(0.10), radius: 14, y: -3)
+            .ignoresSafeArea(edges: .bottom)
+        }
+    }
+
+    // MARK: - 시트 헤더 (일차 전환 탭 포함)
+
+    private var sheetHeader: some View {
+        VStack(spacing: 12) {
+            Capsule()
+                .fill(Color(.tertiaryLabel))
+                .frame(width: 36, height: 5)
+                .padding(.top, 8)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 10) {
+                // 다일 여행(1박 2일 이상)일 때 1일차 / 2일차 / 3일차 전환 칩 바 표시
+                if route.days.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(route.days.enumerated()), id: \.element.dayNumber) { idx, day in
+                                let isSelected = idx == selectedDayIndex
+                                Button {
+                                    onSelectDay(idx)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text("\(day.dayNumber)일차")
+                                            .font(.footnote.weight(.semibold))
+                                            .fontDesign(.rounded)
+                                            .monospacedDigit()
+
+                                        Text(day.regionName)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(isSelected ? .white.opacity(0.9) : .secondary)
+                                    }
+                                    .foregroundStyle(isSelected ? .white : .primary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background {
+                                        if isSelected {
+                                            Capsule()
+                                                .fill(Color.accentColor)
+                                                .matchedGeometryEffect(id: "dayChipActive", in: dayTabNamespace)
+                                        } else {
+                                            Capsule()
+                                                .fill(Color(.secondarySystemGroupedBackground))
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(day.dayNumber)일차 \(day.regionName)")
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            }
+                        }
+                        .padding(.vertical, 1)
+                    }
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(currentDay.regionName)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.primary)
+
+                    Text(isLiveOptimized ? "OR-Tools 최적화" : "시드 동선")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        haptics.playSelectionTick()
+                        withAnimation(snapAnimation) {
+                            detent = detent == .expanded ? .half : .expanded
+                        }
+                    } label: {
+                        Image(systemName: detent == .expanded ? "chevron.down" : "chevron.up")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .background(Color(.tertiarySystemFill), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(detent == .expanded ? "일정 시트 축소" : "일정 시트 펼치기")
+                }
+
+                Text(route.conditionSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 14) {
+                    RouteMetricLabel(
+                        icon: "point.topleft.down.to.point.bottomright.curvepath.fill",
+                        text: String(format: "%.2f km", currentDay.totalDistanceKm)
+                    )
+
+                    RouteMetricLabel(
+                        icon: route.transport.iconName,
+                        text: "이동 \(currentDay.totalTravelMinutes)분"
+                    )
+
+                    if route.transport == .publicTransit {
+                        RouteMetricLabel(
+                            icon: "tram.fill",
+                            text: "환승 \(currentDay.transitHopCount)회"
+                        )
+                    } else {
+                        RouteMetricLabel(
+                            icon: "mappin.and.ellipse",
+                            text: "\(currentDay.stops.count)곳"
+                        )
+                    }
+
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 12)
+        }
+    }
+
+    // MARK: - 드래그 제스처 + 임계값 햅틱 (Gate-and-Rearm)
+
+    private var sheetDragGesture: some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { value in
+                dragTranslation = value.translation.height
+                let nearest = nearestDetent(forHeight: currentHeight)
+                if nearest != lastCrossedDetent {
+                    lastCrossedDetent = nearest
+                    haptics.playSelectionTick()
+                }
+            }
+            .onEnded { value in
+                let predictedHeight = (containerHeight * detent.heightFraction) - value.predictedEndTranslation.height
+                let targetDetent = nearestDetent(forHeight: predictedHeight)
+                lastCrossedDetent = nil
+
+                if targetDetent != detent {
+                    haptics.playDrawerExpand()
+                }
+
+                withAnimation(snapAnimation) {
+                    detent = targetDetent
+                    dragTranslation = 0
+                }
+            }
+    }
+
+    private func nearestDetent(forHeight height: CGFloat) -> RouteSheetDetent {
+        let fraction = height / max(containerHeight, 1)
+        return RouteSheetDetent.allCases.min { lhs, rhs in
+            abs(lhs.heightFraction - fraction) < abs(rhs.heightFraction - fraction)
+        } ?? .half
+    }
+
+    private var snapAnimation: Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.16)
+            : .spring(response: 0.36, dampingFraction: 0.80)
+    }
+}
+
+private struct RouteMetricLabel: View {
+    let icon: String
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .fontDesign(.rounded)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .foregroundStyle(.primary)
+        }
+    }
+}
+
+// MARK: - 개별 타임라인 행 + 장소 카드 ([변경] 버튼 포함)
+
+private struct TimelineStopRow: View {
+    let stop: RouteStopItem
+    let transport: TransportMode
+    let isFirst: Bool
+    let isLast: Bool
+    let isSelected: Bool
+    let isSwapping: Bool
+    let isAnySwapping: Bool
+    let onSelect: () -> Void
+    let onSwap: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !isFirst {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Rectangle()
+                            .fill(Color(.separator).opacity(0.6))
+                            .frame(width: 2)
+                    }
+                    .frame(width: 44, height: 28)
+
+                    HStack(spacing: 5) {
+                        Image(systemName: stop.travelModeFromPrev.iconName)
+                            .font(.caption2)
+                            .accessibilityHidden(true)
+
+                        Text("\(stop.travelModeFromPrev.label) \(stop.travelMinutesFromPrev)분 · \(String(format: "%.2f", stop.distanceKmFromPrev))km")
+                            .font(.caption2.weight(.medium))
+                            .fontDesign(.rounded)
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                    }
+                    .foregroundStyle(stop.travelModeFromPrev == .transit ? Color.accentColor : .secondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        stop.travelModeFromPrev == .transit
+                            ? Color.accentColor.opacity(0.12)
+                            : Color(.tertiarySystemFill).opacity(0.75),
+                        in: Capsule()
+                    )
+
+                    Spacer()
+                }
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                VStack(spacing: 6) {
+                    ZStack {
+                        Circle()
+                            .fill(stop.place.category.tintColor)
+                            .frame(width: 28, height: 28)
+
+                        Text("\(stop.order)")
+                            .font(.caption.weight(.bold))
+                            .fontDesign(.rounded)
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                    }
+
+                    Text(stop.arrivalTime)
+                        .font(.caption2.weight(.semibold))
+                        .fontDesign(.rounded)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+
+                    if !isLast {
+                        Rectangle()
+                            .fill(Color(.separator).opacity(0.55))
+                            .frame(width: 2)
+                            .frame(maxHeight: .infinity)
+                    }
+                }
+                .frame(width: 44)
+                .padding(.top, 12)
+                .accessibilityHidden(true)
+
+                RouteStopCard(
+                    stop: stop,
+                    showParkingBadge: transport == .car,
+                    isSelected: isSelected,
+                    isSwapping: isSwapping,
+                    isAnySwapping: isAnySwapping,
+                    onSelect: onSelect,
+                    onSwap: onSwap
+                )
+                .id(stop.place.id)
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .asymmetric(
+                            insertion: .scale(scale: 0.95).combined(with: .opacity),
+                            removal: .scale(scale: 0.96).combined(with: .opacity)
+                        )
+                )
+            }
+        }
+    }
+}
+
+private struct RouteStopCard: View {
+    let stop: RouteStopItem
+    let showParkingBadge: Bool
+    let isSelected: Bool
+    let isSwapping: Bool
+    let isAnySwapping: Bool
+    let onSelect: () -> Void
+    let onSwap: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Button(action: onSelect) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Label(stop.slotLabel, systemImage: stop.place.category.iconName)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(stop.place.category.tintColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    stop.place.category.tintColor.opacity(0.12),
+                                    in: Capsule()
+                                )
+
+                            Text("\(stop.arrivalTime)–\(stop.departureTime)")
+                                .font(.caption2)
+                                .fontDesign(.rounded)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+
+                            if showParkingBadge, let parkingText = stop.place.parkingBadgeText {
+                                Text(parkingText)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Text(stop.place.name)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+
+                        Text(stop.place.signature)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onSwap) {
+                    HStack(spacing: 4) {
+                        if isSwapping {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.caption2.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+                        Text("변경")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        Color.accentColor.opacity(0.12),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.tactileSelection)
+                .disabled(isAnySwapping)
+                .accessibilityLabel("\(stop.place.name) 다른 장소로 변경")
+            }
+        }
+        .padding(14)
+        .background(
+            isSelected ? Color.accentColor.opacity(0.08) : Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(alignment: .leading) {
+            if isSelected {
+                Rectangle()
+                    .fill(stop.place.category.tintColor)
+                    .frame(width: 3)
+            }
+        }
+        .compositingGroup()
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
