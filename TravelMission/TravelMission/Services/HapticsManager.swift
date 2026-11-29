@@ -55,6 +55,33 @@ final class HapticsManager {
         ])
     }
 
+    /// 현장 GPS 반경 확인 통과 시 또렷한 잠금 2박자 햅틱
+    func playGPSLocked() {
+        playTransientPattern([
+            (time: 0.0, intensity: 0.48, sharpness: 0.80),
+            (time: 0.065, intensity: 0.72, sharpness: 0.90)
+        ])
+    }
+
+    /// AI 사진 미션 인증 통과 시 폭죽처럼 터지는 4박자 축하 피드백
+    func playMissionCelebration() {
+        playTransientPattern([
+            (time: 0.0, intensity: 0.52, sharpness: 0.62),
+            (time: 0.07, intensity: 0.76, sharpness: 0.75),
+            (time: 0.145, intensity: 0.95, sharpness: 0.88),
+            (time: 0.24, intensity: 1.0, sharpness: 0.96)
+        ])
+    }
+
+    /// 3회차 소프트 락(신뢰 통과) 시 따뜻하고 경쾌한 안도 패턴
+    func playSoftLockPass() {
+        playTransientPattern([
+            (time: 0.0, intensity: 0.45, sharpness: 0.45),
+            (time: 0.09, intensity: 0.70, sharpness: 0.65),
+            (time: 0.19, intensity: 0.88, sharpness: 0.82)
+        ])
+    }
+
     /// 다른 동행자가 실시간으로 미션을 완료했을 때의 부드러운 더블 펄스 알림
     func playCompanionSyncPulse() {
         playTransientPattern([

@@ -3,15 +3,20 @@ import SwiftUI
 struct MissionBoardView: View {
     @State private var viewModel: MissionBoardViewModel
     @State private var inviteSheetSession: RoomSession?
+    @State private var verificationTarget: MissionVerificationTarget?
     @State private var appeared = false
+
+    private let verificationService: any MissionVerifying
 
     @Namespace private var dayChipNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         session: RoomSession,
-        roomService: any RoomServicing = CompanionRoomService.shared
+        roomService: any RoomServicing = CompanionRoomService.shared,
+        verificationService: any MissionVerifying = MissionVerificationAPIService.shared
     ) {
+        self.verificationService = verificationService
         _viewModel = State(
             initialValue: MissionBoardViewModel(
                 session: session,
@@ -49,14 +54,16 @@ struct MissionBoardView: View {
                     // 2. 현재 수행할 '다음 미션' 히어로 카드 (완료 시 스프링 전환으로 다음 미션 자동 승격)
                     Group {
                         if let activeMission = viewModel.activeMission {
+                            let activeStop = viewModel.stopDetail(for: activeMission)
                             ActiveMissionHeroCard(
                                 mission: activeMission,
-                                stopDetail: viewModel.stopDetail(for: activeMission),
+                                stopDetail: activeStop,
                                 isUpdating: viewModel.updatingMissionIDs.contains(activeMission.id),
-                                onComplete: {
-                                    Task {
-                                        await viewModel.toggleMission(activeMission)
-                                    }
+                                onVerify: {
+                                    verificationTarget = MissionVerificationTarget(
+                                        mission: activeMission,
+                                        stopDetail: activeStop
+                                    )
                                 }
                             )
                             .id(activeMission.id)
@@ -127,6 +134,10 @@ struct MissionBoardView: View {
                     )
                     .zIndex(10)
             }
+
+            // 미션 인증 완료 축하 파티클 버스트 (스프링 물리 + Reduce Motion 대응)
+            MissionCelebrationBurstView(trigger: viewModel.celebrationTrigger)
+                .zIndex(12)
         }
         .animation(heroSwapSpring, value: viewModel.activityBanner)
         .navigationTitle("실시간 미션 보드")
@@ -145,6 +156,15 @@ struct MissionBoardView: View {
                 session: snapshot,
                 primaryActionTitle: nil,
                 onPrimaryAction: nil
+            )
+        }
+        .sheet(item: $verificationTarget) { target in
+            MissionVerificationSheet(
+                target: target,
+                verificationService: verificationService,
+                onVerified: { response in
+                    await viewModel.completeMissionAfterVerification(target.mission, response: response)
+                }
             )
         }
         .task {
@@ -236,11 +256,20 @@ struct MissionBoardView: View {
             LazyVStack(spacing: 10) {
                 ForEach(Array(viewModel.missionsForSelectedDay.enumerated()), id: \.element.id) { index, mission in
                     let isActive = viewModel.activeMission?.id == mission.id
+                    let stop = viewModel.stopDetail(for: mission)
                     MissionTimelineCard(
                         mission: mission,
-                        stopDetail: viewModel.stopDetail(for: mission),
+                        stopDetail: stop,
                         isActive: isActive,
                         isUpdating: viewModel.updatingMissionIDs.contains(mission.id),
+                        aiComment: viewModel.verificationComments[mission.id],
+                        isSoftLockPassed: viewModel.softLockPassedMissionIDs.contains(mission.id),
+                        onVerify: {
+                            verificationTarget = MissionVerificationTarget(
+                                mission: mission,
+                                stopDetail: stop
+                            )
+                        },
                         onToggle: {
                             Task {
                                 await viewModel.toggleMission(mission)
@@ -457,7 +486,7 @@ private struct ActiveMissionHeroCard: View {
     let mission: RoomMission
     let stopDetail: RouteStopItem?
     let isUpdating: Bool
-    let onComplete: () -> Void
+    let onVerify: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -507,19 +536,19 @@ private struct ActiveMissionHeroCard: View {
                     .padding(.top, 2)
             }
 
-            Button(action: onComplete) {
+            Button(action: onVerify) {
                 HStack(spacing: 8) {
                     if isUpdating {
                         ProgressView()
                             .tint(.white)
                             .controlSize(.small)
                     } else {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(systemName: "camera.viewfinder")
                             .font(.body.weight(.semibold))
                             .accessibilityHidden(true)
                     }
 
-                    Text("미션 완료하기")
+                    Text("미션 인증하기")
                         .font(.headline)
                 }
                 .foregroundStyle(.white)
@@ -532,7 +561,7 @@ private struct ActiveMissionHeroCard: View {
             }
             .buttonStyle(.tactileSelection)
             .disabled(isUpdating)
-            .accessibilityLabel("\(mission.placeName) 미션 완료하기")
+            .accessibilityLabel("\(mission.placeName) 현장 GPS 및 AI 사진 미션 인증하기")
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -659,6 +688,9 @@ private struct MissionTimelineCard: View {
     let stopDetail: RouteStopItem?
     let isActive: Bool
     let isUpdating: Bool
+    let aiComment: String?
+    let isSoftLockPassed: Bool
+    let onVerify: () -> Void
     let onToggle: () -> Void
 
     var body: some View {
@@ -726,31 +758,71 @@ private struct MissionTimelineCard: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 if mission.isCompleted, let actor = mission.completedBy {
-                    HStack(spacing: 5) {
-                        Image(systemName: "checkmark.seal.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.green)
-                            .accessibilityHidden(true)
-
-                        Text("\(actor)님 완료")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.green)
-
-                        if let timeText = mission.formattedCompletedTime {
-                            Text("· \(timeText)")
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.seal.fill")
                                 .font(.caption2)
-                                .fontDesign(.rounded)
-                                .monospacedDigit()
+                                .foregroundStyle(.green)
+                                .accessibilityHidden(true)
+
+                            Text("\(actor)님 완료")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.green)
+
+                            if isSoftLockPassed {
+                                Text("신뢰 통과")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Color.green.opacity(0.12), in: Capsule())
+                            }
+
+                            if let timeText = mission.formattedCompletedTime {
+                                Text("· \(timeText)")
+                                    .font(.caption2)
+                                    .fontDesign(.rounded)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if let aiComment, !aiComment.isEmpty {
+                            Text("AI: “\(aiComment)”")
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(.top, 2)
-                } else if let stopDetail {
-                    Text("예상 방문 \(stopDetail.arrivalTime)–\(stopDetail.departureTime)")
-                        .font(.caption2)
-                        .fontDesign(.rounded)
-                        .monospacedDigit()
-                        .foregroundStyle(.tertiary)
+                } else {
+                    HStack(alignment: .center, spacing: 8) {
+                        if let stopDetail {
+                            Text("예상 방문 \(stopDetail.arrivalTime)–\(stopDetail.departureTime)")
+                                .font(.caption2)
+                                .fontDesign(.rounded)
+                                .monospacedDigit()
+                                .foregroundStyle(.tertiary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button(action: onVerify) {
+                            Label("미션 인증하기", systemImage: "camera.viewfinder")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(isActive ? .white : Color.accentColor)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(
+                                    isActive ? Color.accentColor : Color.accentColor.opacity(0.12),
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.tactileSelection)
+                        .disabled(isUpdating)
+                        .accessibilityLabel("\(mission.placeName) 미션 인증하기")
+                    }
+                    .padding(.top, 4)
                 }
             }
         }
@@ -824,7 +896,8 @@ private struct RealtimeActivityToast: View {
     NavigationStack {
         MissionBoardView(
             session: PreviewRoomService.sampleSession(),
-            roomService: PreviewRoomService()
+            roomService: PreviewRoomService(),
+            verificationService: PreviewMissionVerificationService()
         )
     }
 }
@@ -833,7 +906,8 @@ private struct RealtimeActivityToast: View {
     NavigationStack {
         MissionBoardView(
             session: PreviewRoomService.sampleSession(),
-            roomService: PreviewRoomService()
+            roomService: PreviewRoomService(),
+            verificationService: PreviewMissionVerificationService()
         )
     }
     .preferredColorScheme(.dark)

@@ -23,6 +23,8 @@ final class MissionBoardViewModel {
     private(set) var activityBanner: RealtimeActivityBanner?
     private(set) var celebrationTrigger: Int = 0
     private(set) var companionSyncTrigger: Int = 0
+    private(set) var verificationComments: [UUID: String] = [:]
+    private(set) var softLockPassedMissionIDs: Set<UUID> = []
 
     private let roomService: any RoomServicing
     private let haptics = HapticsManager.shared
@@ -161,6 +163,56 @@ final class MissionBoardViewModel {
             // 실패 시 원복
             applyMissionUpdate(mission, isRemoteEvent: false)
             haptics.playErrorShake()
+        }
+    }
+
+    // MARK: - GPS + AI 사진 미션 인증 통과 후 실시간 완료 반영
+
+    func completeMissionAfterVerification(
+        _ mission: RoomMission,
+        response: MissionVerifyResponse
+    ) async {
+        guard response.passed else { return }
+
+        verificationComments[mission.id] = response.comment
+        if response.softLockApplied {
+            softLockPassedMissionIDs.insert(mission.id)
+        }
+
+        // 이미 완료 처리 중이 아니라면 Supabase room_missions에 완료 상태 업데이트 -> 동행자 전원 실시간 동기화
+        if !mission.isCompleted && !updatingMissionIDs.contains(mission.id) {
+            updatingMissionIDs.insert(mission.id)
+            defer { updatingMissionIDs.remove(mission.id) }
+
+            var optimistic = mission
+            optimistic.isCompleted = true
+            optimistic.completedBy = currentMember.nickname
+            optimistic.completedAt = Date()
+            applyMissionUpdate(optimistic, isRemoteEvent: false)
+
+            celebrationTrigger += 1
+            showBanner(
+                RealtimeActivityBanner(
+                    iconName: response.softLockApplied ? "checkmark.seal.fill" : "sparkles",
+                    title: response.softLockApplied
+                        ? "\(mission.placeName) 신뢰 통과 완료!"
+                        : "\(mission.placeName) AI 사진 인증 완료!",
+                    subtitle: response.comment,
+                    isCompanionEvent: false
+                )
+            )
+
+            do {
+                let confirmed = try await roomService.updateMissionCompletion(
+                    mission: mission,
+                    isCompleted: true,
+                    completedBy: currentMember.nickname
+                )
+                applyMissionUpdate(confirmed, isRemoteEvent: false)
+            } catch {
+                applyMissionUpdate(mission, isRemoteEvent: false)
+                haptics.playErrorShake()
+            }
         }
     }
 

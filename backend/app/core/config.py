@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     supabase_anon_key: str = ""
     r2_bucket_name: str = "travel-mission-media"
 
+    # Gemini AI photo mission verification (google-genai SDK)
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash-lite"
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
