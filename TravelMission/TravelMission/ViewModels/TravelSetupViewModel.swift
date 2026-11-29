@@ -35,18 +35,22 @@ final class TravelSetupViewModel {
     private(set) var randomRollCount: Int = 0
     private(set) var isRecommendingRoute: Bool = false
 
-    // MARK: - 다음 화면(AI 추천 동선) 네비게이션 상태
+    // MARK: - 다음 화면(AI 추천 동선 / 동행자 미션 보드) 네비게이션 상태
     var recommendedRoute: RoutePlan?
+    var joinedRoomSession: RoomSession?
 
     private let regionService: any RegionFetching
     let routeService: any RoutePlanning
+    let roomService: any RoomServicing
 
     init(
         regionService: any RegionFetching = RegionAPIService(),
-        routeService: any RoutePlanning = RouteAPIService()
+        routeService: any RoutePlanning = RouteAPIService(),
+        roomService: any RoomServicing = CompanionRoomService.shared
     ) {
         self.regionService = regionService
         self.routeService = routeService
+        self.roomService = roomService
     }
 
     // MARK: - 파생 상태

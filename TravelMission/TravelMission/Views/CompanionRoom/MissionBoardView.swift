@@ -1,0 +1,840 @@
+import SwiftUI
+
+struct MissionBoardView: View {
+    @State private var viewModel: MissionBoardViewModel
+    @State private var inviteSheetSession: RoomSession?
+    @State private var appeared = false
+
+    @Namespace private var dayChipNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        session: RoomSession,
+        roomService: any RoomServicing = CompanionRoomService.shared
+    ) {
+        _viewModel = State(
+            initialValue: MissionBoardViewModel(
+                session: session,
+                roomService: roomService
+            )
+        )
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            ScrollView {
+                VStack(spacing: 20) {
+                    // 1. 방 상태 · 동행자 · 진행률 헤더 카드
+                    MissionProgressHeaderCard(
+                        regionName: viewModel.selectedDayRoute?.regionName ?? viewModel.room.regionName,
+                        inviteCode: viewModel.room.inviteCode,
+                        connectionState: viewModel.connectionState,
+                        members: viewModel.members,
+                        currentMemberName: viewModel.currentMember.nickname,
+                        completedCount: viewModel.completedCountForSelectedDay,
+                        totalCount: viewModel.totalCountForSelectedDay,
+                        progressRatio: viewModel.progressRatioForSelectedDay,
+                        progressPercentage: viewModel.progressPercentageForSelectedDay,
+                        appeared: appeared,
+                        onTapInvite: {
+                            inviteSheetSession = viewModel.currentSessionSnapshot
+                        }
+                    )
+
+                    // 다일 일정일 때 일차 선택 칩
+                    if viewModel.availableDays.count > 1 {
+                        daySelectorStrip
+                    }
+
+                    // 2. 현재 수행할 '다음 미션' 히어로 카드 (완료 시 스프링 전환으로 다음 미션 자동 승격)
+                    Group {
+                        if let activeMission = viewModel.activeMission {
+                            ActiveMissionHeroCard(
+                                mission: activeMission,
+                                stopDetail: viewModel.stopDetail(for: activeMission),
+                                isUpdating: viewModel.updatingMissionIDs.contains(activeMission.id),
+                                onComplete: {
+                                    Task {
+                                        await viewModel.toggleMission(activeMission)
+                                    }
+                                }
+                            )
+                            .id(activeMission.id)
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .asymmetric(
+                                        insertion: .scale(scale: 0.94, anchor: .top)
+                                            .combined(with: .move(edge: .bottom))
+                                            .combined(with: .opacity),
+                                        removal: .scale(scale: 0.96, anchor: .top)
+                                            .combined(with: .opacity)
+                                    )
+                            )
+                        } else if viewModel.isSelectedDayCompleted {
+                            DayCompletedCelebrationCard(
+                                dayNumber: viewModel.selectedDayNumber,
+                                regionName: viewModel.selectedDayRoute?.regionName ?? viewModel.room.regionName,
+                                nextUnfinishedDay: viewModel.nextUnfinishedDayNumber,
+                                celebrationTrigger: viewModel.celebrationTrigger,
+                                onSelectNextDay: { nextDay in
+                                    withAnimation(boardSpring) {
+                                        viewModel.selectDay(nextDay)
+                                    }
+                                }
+                            )
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .scale(scale: 0.92).combined(with: .opacity)
+                            )
+                        }
+                    }
+                    .animation(heroSwapSpring, value: viewModel.activeMission?.id)
+                    .animation(heroSwapSpring, value: viewModel.isSelectedDayCompleted)
+
+                    // 3. 로컬 Mock 모드 실시간 동행자 완료 시뮬레이션 바 (Supabase 미연동 시 즉시 테스트용)
+                    if viewModel.connectionMode == .mockLocal, viewModel.activeMission != nil {
+                        MockCompanionSimulatorBar(
+                            onSimulate: {
+                                Task {
+                                    await viewModel.simulateCompanionCompletingActiveMission()
+                                }
+                            }
+                        )
+                    }
+
+                    // 4. 전체 미션 타임라인 보드
+                    missionTimelineSection
+                }
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 36)
+            }
+            .background(Color(.systemGroupedBackground))
+
+            // 실시간 동행자 동기화 알림 토스트 배너
+            if let banner = viewModel.activityBanner {
+                RealtimeActivityToast(banner: banner)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .move(edge: .top).combined(with: .opacity)
+                    )
+                    .zIndex(10)
+            }
+        }
+        .animation(heroSwapSpring, value: viewModel.activityBanner)
+        .navigationTitle("실시간 미션 보드")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    inviteSheetSession = viewModel.currentSessionSnapshot
+                } label: {
+                    Label("동행자 초대", systemImage: "qrcode")
+                }
+            }
+        }
+        .sheet(item: $inviteSheetSession) { snapshot in
+            RoomInviteSheet(
+                session: snapshot,
+                primaryActionTitle: nil,
+                onPrimaryAction: nil
+            )
+        }
+        .task {
+            appeared = true
+            await viewModel.observeRealtimeEvents()
+        }
+    }
+
+    // MARK: - 다일 여행 일차 선택 칩
+
+    private var daySelectorStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(viewModel.availableDays, id: \.dayNumber) { day in
+                    let isSelected = day.dayNumber == viewModel.selectedDayNumber
+                    let dayMissions = viewModel.missions.filter { $0.dayNumber == day.dayNumber }
+                    let dayDone = dayMissions.filter(\.isCompleted).count
+
+                    Button {
+                        withAnimation(boardSpring) {
+                            viewModel.selectDay(day.dayNumber)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("\(day.dayNumber)일차")
+                                .font(.footnote.weight(.bold))
+                                .fontDesign(.rounded)
+                                .monospacedDigit()
+
+                            Text(day.regionName)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(isSelected ? .white.opacity(0.9) : .secondary)
+
+                            Text("\(dayDone)/\(dayMissions.count)")
+                                .font(.caption2.weight(.bold))
+                                .fontDesign(.rounded)
+                                .monospacedDigit()
+                                .contentTransition(.numericText())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    isSelected ? .white.opacity(0.22) : Color(.tertiarySystemFill),
+                                    in: Capsule()
+                                )
+                        }
+                        .foregroundStyle(isSelected ? .white : .primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(Color.accentColor)
+                                    .matchedGeometryEffect(id: "missionDayChip", in: dayChipNamespace)
+                            } else {
+                                Capsule()
+                                    .fill(Color(.secondarySystemGroupedBackground))
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(day.dayNumber)일차 \(day.regionName), \(dayMissions.count)개 중 \(dayDone)개 완료")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    // MARK: - 전체 미션 타임라인 리스트
+
+    private var missionTimelineSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("미션 타임라인")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
+
+                Spacer()
+
+                Text("전체 \(viewModel.overallCompletedCount)/\(viewModel.overallTotalCount) 완료")
+                    .font(.caption.weight(.semibold))
+                    .fontDesign(.rounded)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 4)
+
+            LazyVStack(spacing: 10) {
+                ForEach(Array(viewModel.missionsForSelectedDay.enumerated()), id: \.element.id) { index, mission in
+                    let isActive = viewModel.activeMission?.id == mission.id
+                    MissionTimelineCard(
+                        mission: mission,
+                        stopDetail: viewModel.stopDetail(for: mission),
+                        isActive: isActive,
+                        isUpdating: viewModel.updatingMissionIDs.contains(mission.id),
+                        onToggle: {
+                            Task {
+                                await viewModel.toggleMission(mission)
+                            }
+                        }
+                    )
+                    .opacity(appeared ? 1 : 0)
+                    .offset(y: appeared ? 0 : 14)
+                    .animation(
+                        reduceMotion
+                            ? .easeOut(duration: 0.14)
+                            : .spring(response: 0.45, dampingFraction: 0.80)
+                                .delay(min(Double(index) * 0.055, 0.35)),
+                        value: appeared
+                    )
+                }
+            }
+            .animation(boardSpring, value: viewModel.missionsForSelectedDay)
+        }
+    }
+
+    private var boardSpring: Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.15)
+            : .spring(response: 0.38, dampingFraction: 0.78)
+    }
+
+    private var heroSwapSpring: Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.18)
+            : .spring(response: 0.44, dampingFraction: 0.72)
+    }
+}
+
+// MARK: - 1. 방 상태 & 진행률 헤더 카드
+
+private struct MissionProgressHeaderCard: View {
+    let regionName: String
+    let inviteCode: String
+    let connectionState: RealtimeConnectionState
+    let members: [RoomMember]
+    let currentMemberName: String
+    let completedCount: Int
+    let totalCount: Int
+    let progressRatio: Double
+    let progressPercentage: Int
+    let appeared: Bool
+    let onTapInvite: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(connectionState.isLive ? Color.green : Color.orange)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+
+                        Text(connectionState.statusText)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Text(regionName)
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(.primary)
+                }
+
+                Spacer(minLength: 8)
+
+                Button(action: onTapInvite) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "qrcode")
+                            .font(.caption.weight(.semibold))
+                            .accessibilityHidden(true)
+
+                        Text(inviteCode)
+                            .font(.footnote.weight(.bold))
+                            .fontDesign(.monospaced)
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.tactileSelection)
+                .accessibilityLabel("방 코드 \(inviteCode), 초대 시트 열기")
+            }
+
+            // 참여 동행자 아바타 칩 스트립
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(members) { member in
+                        HStack(spacing: 5) {
+                            Text(member.avatarInitial)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 20, height: 20)
+                                .background(
+                                    member.isHost ? Color.accentColor : Color.secondary.opacity(0.75),
+                                    in: Circle()
+                                )
+
+                            Text(member.nickname)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+
+                            if member.isHost {
+                                Image(systemName: "crown.fill")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.orange)
+                                    .accessibilityHidden(true)
+                            } else if member.nickname == currentMemberName {
+                                Text("나")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .padding(.leading, 4)
+                        .padding(.trailing, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            Color(.tertiarySystemGroupedBackground),
+                            in: Capsule()
+                        )
+                    }
+                }
+            }
+
+            // 진행률 카운터 & 스프링 애니메이션 프로그레스 바
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    HStack(spacing: 4) {
+                        Text("오늘 미션 달성률")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+
+                        Text("\(completedCount)/\(totalCount)")
+                            .font(.caption.weight(.bold))
+                            .fontDesign(.rounded)
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .foregroundStyle(.primary)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 1) {
+                        Text("\(progressPercentage)")
+                            .font(.title3.weight(.bold))
+                            .fontDesign(.rounded)
+                            .monospacedDigit()
+                            .contentTransition(.numericText(value: Double(progressPercentage)))
+                            .foregroundStyle(progressPercentage == 100 ? Color.green : Color.accentColor)
+
+                        Text("%")
+                            .font(.caption.weight(.bold))
+                            .fontDesign(.rounded)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color(.tertiarySystemFill))
+                            .frame(height: 8)
+
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: progressPercentage == 100
+                                        ? [Color.green, Color.mint]
+                                        : [Color.accentColor, Color.accentColor.opacity(0.78)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(
+                                width: max(
+                                    progressRatio > 0 ? 12 : 0,
+                                    geo.size.width * (appeared ? progressRatio : 0)
+                                ),
+                                height: 8
+                            )
+                            .animation(
+                                reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.52, dampingFraction: 0.78),
+                                value: progressRatio
+                            )
+                            .animation(
+                                reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.56, dampingFraction: 0.82),
+                                value: appeared
+                            )
+                    }
+                }
+                .frame(height: 8)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(16)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+        )
+    }
+}
+
+// MARK: - 2. 현재 도전 중인 '다음 미션' 히어로 카드
+
+private struct ActiveMissionHeroCard: View {
+    let mission: RoomMission
+    let stopDetail: RouteStopItem?
+    let isUpdating: Bool
+    let onComplete: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Label("지금 도전할 미션", systemImage: "flag.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+
+                Text("\(mission.stopOrder)번째 스팟")
+                    .font(.caption.weight(.semibold))
+                    .fontDesign(.rounded)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                if let stopDetail {
+                    Text("\(stopDetail.arrivalTime)–\(stopDetail.departureTime)")
+                        .font(.caption2.weight(.semibold))
+                        .fontDesign(.rounded)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: mission.category.iconName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(mission.category.tintColor, in: Circle())
+                        .accessibilityHidden(true)
+
+                    Text(mission.placeName)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.primary)
+                }
+
+                Text(mission.missionContent)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
+            }
+
+            Button(action: onComplete) {
+                HStack(spacing: 8) {
+                    if isUpdating {
+                        ProgressView()
+                            .tint(.white)
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.body.weight(.semibold))
+                            .accessibilityHidden(true)
+                    }
+
+                    Text("미션 완료하기")
+                        .font(.headline)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(
+                    Color.accentColor,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+            }
+            .buttonStyle(.tactileSelection)
+            .disabled(isUpdating)
+            .accessibilityLabel("\(mission.placeName) 미션 완료하기")
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+        )
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(Color.accentColor)
+                .frame(width: 4)
+        }
+        .compositingGroup()
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: .black.opacity(0.05), radius: 8, y: 3)
+    }
+}
+
+// MARK: - 3. 일차 미션 100% 완료 축하 카드
+
+private struct DayCompletedCelebrationCard: View {
+    let dayNumber: Int
+    let regionName: String
+    let nextUnfinishedDay: Int?
+    let celebrationTrigger: Int
+    let onSelectNextDay: (Int) -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "party.popper.fill")
+                .font(.largeTitle)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.green)
+                .symbolEffect(.bounce, value: celebrationTrigger)
+                .accessibilityHidden(true)
+
+            Text("\(dayNumber)일차 \(regionName) 미션 완주!")
+                .font(.headline)
+                .foregroundStyle(.primary)
+
+            Text("동행자와 함께 오늘 코스의 모든 미션을 성공적으로 완료했어요.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+
+            if let nextUnfinishedDay {
+                Button {
+                    onSelectNextDay(nextUnfinishedDay)
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("\(nextUnfinishedDay)일차 미션 보드로 이동")
+                            .font(.subheadline.weight(.semibold))
+                        Image(systemName: "arrow.right")
+                            .font(.caption.weight(.bold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.green, in: Capsule())
+                }
+                .buttonStyle(.tactileSelection)
+                .padding(.top, 4)
+            }
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.green.opacity(0.28), lineWidth: 1.5)
+        }
+    }
+}
+
+// MARK: - 4. Mock 모드 동행자 실시간 완료 시뮬레이션 바
+
+private struct MockCompanionSimulatorBar: View {
+    let onSimulate: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "antenna.radiowaves.left.and.right")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("로컬 Mock 실시간 테스트")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                Text("다른 동행자가 미션을 완료하는 실시간 갱신을 미리 체험해 보세요.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 4)
+
+            Button("동행자 완료", action: onSimulate)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                .buttonStyle(.tactileSelection)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+    }
+}
+
+// MARK: - 5. 개별 미션 타임라인 행 카드
+
+private struct MissionTimelineCard: View {
+    let mission: RoomMission
+    let stopDetail: RouteStopItem?
+    let isActive: Bool
+    let isUpdating: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Button(action: onToggle) {
+                ZStack {
+                    Circle()
+                        .fill(circleFillColor)
+                        .frame(width: 30, height: 30)
+
+                    if isUpdating {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else if mission.isCompleted {
+                        Image(systemName: "checkmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .contentTransition(.symbolEffect(.replace))
+                    } else {
+                        Text("\(mission.stopOrder)")
+                            .font(.caption.weight(.bold))
+                            .fontDesign(.rounded)
+                            .monospacedDigit()
+                            .foregroundStyle(isActive ? .white : .secondary)
+                    }
+                }
+            }
+            .buttonStyle(.tactileSelection)
+            .disabled(isUpdating)
+            .accessibilityLabel(
+                mission.isCompleted
+                    ? "\(mission.placeName) 미션 완료됨, 다시 누르면 취소"
+                    : "\(mission.placeName) 미션 완료 표시"
+            )
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(mission.placeName)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(mission.isCompleted ? .secondary : .primary)
+                        .strikethrough(mission.isCompleted, color: .secondary)
+
+                    Text(mission.category.title)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(mission.category.tintColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(mission.category.tintColor.opacity(0.12), in: Capsule())
+
+                    if isActive {
+                        Text("진행 중")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    }
+
+                    Spacer(minLength: 0)
+                }
+
+                Text(mission.missionContent)
+                    .font(.footnote)
+                    .foregroundStyle(mission.isCompleted ? .tertiary : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if mission.isCompleted, let actor = mission.completedBy {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                            .accessibilityHidden(true)
+
+                        Text("\(actor)님 완료")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.green)
+
+                        if let timeText = mission.formattedCompletedTime {
+                            Text("· \(timeText)")
+                                .font(.caption2)
+                                .fontDesign(.rounded)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.top, 2)
+                } else if let stopDetail {
+                    Text("예상 방문 \(stopDetail.arrivalTime)–\(stopDetail.departureTime)")
+                        .font(.caption2)
+                        .fontDesign(.rounded)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            cardBackgroundColor,
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+        )
+        .overlay {
+            if isActive {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1.5)
+            }
+        }
+    }
+
+    private var circleFillColor: Color {
+        if mission.isCompleted {
+            return .green
+        }
+        return isActive ? Color.accentColor : Color(.tertiarySystemFill)
+    }
+
+    private var cardBackgroundColor: Color {
+        if isActive {
+            return Color.accentColor.opacity(0.06)
+        }
+        return Color(.secondarySystemGroupedBackground)
+    }
+}
+
+// MARK: - 6. 실시간 동기화 플로팅 토스트
+
+private struct RealtimeActivityToast: View {
+    let banner: RealtimeActivityBanner
+
+    var body: some View {
+        HStack(spacing: 11) {
+            Image(systemName: banner.iconName)
+                .font(.title3)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.green)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(banner.title)
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Text(banner.subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(maxWidth: 680)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+    }
+}
+
+// MARK: - Xcode Previews
+
+#Preview("실시간 미션 보드 (라이트)") {
+    NavigationStack {
+        MissionBoardView(
+            session: PreviewRoomService.sampleSession(),
+            roomService: PreviewRoomService()
+        )
+    }
+}
+
+#Preview("실시간 미션 보드 (다크)") {
+    NavigationStack {
+        MissionBoardView(
+            session: PreviewRoomService.sampleSession(),
+            roomService: PreviewRoomService()
+        )
+    }
+    .preferredColorScheme(.dark)
+}

@@ -21,12 +21,14 @@ struct DraggableRouteSheet: View {
     let selectedPlaceID: String?
     let swappingStopIndex: Int?
     let isLiveOptimized: Bool
+    let isCreatingRoom: Bool
     @Binding var detent: RouteSheetDetent
     let containerHeight: CGFloat
     let bottomSafeAreaInset: CGFloat
     let onSelectDay: (Int) -> Void
     let onSelectStop: (RouteStopItem) -> Void
     let onSwapStop: (Int) -> Void
+    let onStartTrip: () -> Void
 
     @State private var dragTranslation: CGFloat = 0
     @State private var lastCrossedDetent: RouteSheetDetent?
@@ -98,7 +100,7 @@ struct DraggableRouteSheet: View {
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
-                    .padding(.bottom, max(bottomSafeAreaInset, 16) + 20)
+                    .padding(.bottom, 16)
                 }
                 .onChange(of: selectedPlaceID) { _, newID in
                     guard let newID else { return }
@@ -111,6 +113,9 @@ struct DraggableRouteSheet: View {
                     }
                 }
             }
+
+            // 하단 고정 CTA: [이 코스로 여행 시작하기]
+            startTripBottomBar
         }
         .frame(height: max(currentHeight, 190))
         .frame(maxWidth: .infinity)
@@ -288,6 +293,51 @@ struct DraggableRouteSheet: View {
         reduceMotion
             ? .easeOut(duration: 0.16)
             : .spring(response: 0.36, dampingFraction: 0.80)
+    }
+
+    private var startTripBottomBar: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(Color(.separator).opacity(0.45))
+                .frame(height: 0.5)
+
+            Button(action: onStartTrip) {
+                HStack(spacing: 8) {
+                    if isCreatingRoom {
+                        ProgressView()
+                            .tint(.white)
+                            .controlSize(.small)
+                        Text("동행자 방 생성 중...")
+                            .font(.headline)
+                    } else {
+                        Image(systemName: "flag.checkered.2.crossed")
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityHidden(true)
+
+                        Text("이 코스로 여행 시작하기")
+                            .font(.headline)
+
+                        Image(systemName: "arrow.right")
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityHidden(true)
+                    }
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(
+                    Color.accentColor,
+                    in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                )
+            }
+            .buttonStyle(.tactileSelection)
+            .disabled(isCreatingRoom || swappingStopIndex != nil)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, max(bottomSafeAreaInset, 10) + 4)
+        }
+        .background(.ultraThinMaterial)
     }
 }
 

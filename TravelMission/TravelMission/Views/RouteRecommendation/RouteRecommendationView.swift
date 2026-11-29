@@ -3,16 +3,19 @@ import SwiftUI
 struct RouteRecommendationView: View {
     @State private var viewModel: RouteRecommendationViewModel
     @State private var sheetDetent: RouteSheetDetent = .half
+    @AppStorage("travelMission.memberNickname") private var savedNickname: String = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         initialRoute: RoutePlan,
-        routeService: any RoutePlanning = RouteAPIService()
+        routeService: any RoutePlanning = RouteAPIService(),
+        roomService: any RoomServicing = CompanionRoomService.shared
     ) {
         _viewModel = State(
             initialValue: RouteRecommendationViewModel(
                 initialRoute: initialRoute,
-                routeService: routeService
+                routeService: routeService,
+                roomService: roomService
             )
         )
     }
@@ -80,7 +83,7 @@ struct RouteRecommendationView: View {
                 }
                 .animation(swapSpring, value: viewModel.lastSwapNotice)
 
-                // 하단 Safe Area 끝까지 밀착되는 드래그 시트 + 일차 전환 칩
+                // 하단 Safe Area 끝까지 밀착되는 드래그 시트 + 일차 전환 칩 + 여행 시작 CTA
                 DraggableRouteSheet(
                     route: viewModel.route,
                     currentDay: currentDay,
@@ -88,6 +91,7 @@ struct RouteRecommendationView: View {
                     selectedPlaceID: viewModel.selectedPlaceID,
                     swappingStopIndex: viewModel.swappingStopIndex,
                     isLiveOptimized: viewModel.isLiveOptimized,
+                    isCreatingRoom: viewModel.isCreatingRoom,
                     detent: $sheetDetent,
                     containerHeight: geometry.size.height,
                     bottomSafeAreaInset: geometry.safeAreaInsets.bottom,
@@ -105,6 +109,11 @@ struct RouteRecommendationView: View {
                         Task {
                             await viewModel.swapStop(at: index)
                         }
+                    },
+                    onStartTrip: {
+                        Task {
+                            await viewModel.startTripAndCreateRoom(hostNickname: savedNickname)
+                        }
                     }
                 )
             }
@@ -114,6 +123,26 @@ struct RouteRecommendationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        .sheet(item: $viewModel.inviteSheetSession) { session in
+            RoomInviteSheet(
+                session: session,
+                primaryActionTitle: "실시간 미션 보드 입장하기",
+                onPrimaryAction: {
+                    viewModel.enterMissionBoard(session: session)
+                }
+            )
+        }
+        .navigationDestination(item: $viewModel.activeRoomSession) { session in
+            MissionBoardView(
+                session: session,
+                roomService: viewModel.roomService
+            )
+        }
+        .alert("동행자 방 생성 실패", item: $viewModel.roomCreationErrorMessage) { _ in
+            Button("확인", role: .cancel) {}
+        } message: { errorMessage in
+            Text(errorMessage)
+        }
     }
 
     private var selectionSpring: Animation {
@@ -181,7 +210,8 @@ private struct SwapResultToast: View {
                 partySize: .duo,
                 relationship: .coupleDate
             ),
-            routeService: PreviewRouteAPIService()
+            routeService: PreviewRouteAPIService(),
+            roomService: PreviewRoomService()
         )
     }
 }
@@ -195,7 +225,8 @@ private struct SwapResultToast: View {
                 partySize: .smallGroup,
                 relationship: .familyTrip
             ),
-            routeService: PreviewRouteAPIService()
+            routeService: PreviewRouteAPIService(),
+            roomService: PreviewRoomService()
         )
     }
     .preferredColorScheme(.dark)

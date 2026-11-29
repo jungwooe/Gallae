@@ -18,20 +18,27 @@ final class RouteRecommendationViewModel {
     private(set) var swappingStopIndex: Int?
     private(set) var lastSwapNotice: SwapToastNotice?
     private(set) var cameraFitTrigger: Int = 0
+    private(set) var isCreatingRoom: Bool = false
+    var inviteSheetSession: RoomSession?
+    var activeRoomSession: RoomSession?
+    var roomCreationErrorMessage: String?
 
     private var excludedPlaceIDsByDay: [Int: Set<String>] = [:]
     private let routeService: any RoutePlanning
+    let roomService: any RoomServicing
     private let haptics = HapticsManager.shared
     private var dismissToastTask: Task<Void, Never>?
 
     init(
         initialRoute: RoutePlan,
-        routeService: any RoutePlanning = RouteAPIService()
+        routeService: any RoutePlanning = RouteAPIService(),
+        roomService: any RoomServicing = CompanionRoomService.shared
     ) {
         self.route = initialRoute
         self.selectedDayIndex = 0
         self.selectedPlaceID = initialRoute.days.first?.stops.first?.place.id
         self.routeService = routeService
+        self.roomService = roomService
     }
 
     var currentDay: DayRoute {
@@ -115,6 +122,30 @@ final class RouteRecommendationViewModel {
         selectedDayIndex = notice.dayIndex
         lastSwapNotice = nil
         cameraFitTrigger += 1
+    }
+
+    func startTripAndCreateRoom(hostNickname: String) async {
+        guard !isCreatingRoom else { return }
+        isCreatingRoom = true
+        defer { isCreatingRoom = false }
+
+        let resolvedName = hostNickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "여행장"
+            : hostNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        do {
+            let session = try await roomService.createRoom(from: route, hostNickname: resolvedName)
+            haptics.playSuccessConfirm()
+            inviteSheetSession = session
+        } catch {
+            print("[Supabase] 방 생성 실패: \(error.localizedDescription)")
+            roomCreationErrorMessage = error.localizedDescription
+            haptics.playErrorShake()
+        }
+    }
+
+    func enterMissionBoard(session: RoomSession) {
+        activeRoomSession = session
     }
 
     private func showToast(_ notice: SwapToastNotice) {

@@ -46,6 +46,39 @@ final class HapticsManager {
         ])
     }
 
+    /// 미션 완료 버튼 탭 시 경쾌하게 상승하는 3박자 축하 햅틱
+    func playMissionComplete() {
+        playTransientPattern([
+            (time: 0.0, intensity: 0.55, sharpness: 0.65),
+            (time: 0.075, intensity: 0.78, sharpness: 0.78),
+            (time: 0.16, intensity: 1.0, sharpness: 0.92)
+        ])
+    }
+
+    /// 다른 동행자가 실시간으로 미션을 완료했을 때의 부드러운 더블 펄스 알림
+    func playCompanionSyncPulse() {
+        playTransientPattern([
+            (time: 0.0, intensity: 0.45, sharpness: 0.52),
+            (time: 0.11, intensity: 0.72, sharpness: 0.74)
+        ])
+    }
+
+    /// 초대 코드/링크 복사 시 깔끔한 단발 확인 틱
+    func playCopyConfirm() {
+        playTransientPattern([
+            (time: 0.0, intensity: 0.62, sharpness: 0.88)
+        ])
+    }
+
+    /// 잘못된 6자리 방 코드 입력 등 오류 피드백 햅틱
+    func playErrorShake() {
+        playTransientPattern([
+            (time: 0.0, intensity: 0.75, sharpness: 0.90),
+            (time: 0.08, intensity: 0.65, sharpness: 0.85),
+            (time: 0.16, intensity: 0.50, sharpness: 0.80)
+        ])
+    }
+
     // MARK: - Private
 
     private func prepareEngineIfNeeded() {

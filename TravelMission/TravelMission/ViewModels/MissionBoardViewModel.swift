@@ -1,0 +1,271 @@
+import Foundation
+import Observation
+
+struct RealtimeActivityBanner: Identifiable, Equatable {
+    let id = UUID()
+    let iconName: String
+    let title: String
+    let subtitle: String
+    let isCompanionEvent: Bool
+}
+
+@Observable
+final class MissionBoardViewModel {
+    let room: TravelRoom
+    let currentMember: RoomMember
+    let connectionMode: RoomConnectionMode
+
+    private(set) var members: [RoomMember]
+    private(set) var missions: [RoomMission]
+    private(set) var connectionState: RealtimeConnectionState
+    var selectedDayNumber: Int
+    private(set) var updatingMissionIDs: Set<UUID> = []
+    private(set) var activityBanner: RealtimeActivityBanner?
+    private(set) var celebrationTrigger: Int = 0
+    private(set) var companionSyncTrigger: Int = 0
+
+    private let roomService: any RoomServicing
+    private let haptics = HapticsManager.shared
+    private var bannerDismissTask: Task<Void, Never>?
+
+    init(
+        session: RoomSession,
+        roomService: any RoomServicing = CompanionRoomService.shared
+    ) {
+        self.room = session.room
+        self.currentMember = session.currentMember
+        self.connectionMode = session.connectionMode
+        self.members = session.members
+        self.missions = session.missions.sorted { ($0.dayNumber, $0.stopOrder) < ($1.dayNumber, $1.stopOrder) }
+        self.connectionState = session.connectionMode == .mockLocal ? .mockLocal : .connecting
+        self.selectedDayNumber = session.room.itinerary.days.first?.dayNumber ?? 1
+        self.roomService = roomService
+    }
+
+    // MARK: - 파생 상태
+
+    var currentSessionSnapshot: RoomSession {
+        RoomSession(
+            room: room,
+            members: members,
+            missions: missions,
+            currentMember: currentMember,
+            connectionMode: connectionMode
+        )
+    }
+
+    var availableDays: [DayRoute] {
+        room.itinerary.days
+    }
+
+    var selectedDayRoute: DayRoute? {
+        room.itinerary.days.first { $0.dayNumber == selectedDayNumber } ?? room.itinerary.days.first
+    }
+
+    var missionsForSelectedDay: [RoomMission] {
+        missions
+            .filter { $0.dayNumber == selectedDayNumber }
+            .sorted { $0.stopOrder < $1.stopOrder }
+    }
+
+    /// 현재 일차에서 가장 먼저 수행해야 할 미완료 미션 ('다음 미션' 히어로 카드 대상)
+    var activeMission: RoomMission? {
+        missionsForSelectedDay.first { !$0.isCompleted }
+    }
+
+    var completedCountForSelectedDay: Int {
+        missionsForSelectedDay.filter(\.isCompleted).count
+    }
+
+    var totalCountForSelectedDay: Int {
+        missionsForSelectedDay.count
+    }
+
+    var progressRatioForSelectedDay: Double {
+        guard totalCountForSelectedDay > 0 else { return 0 }
+        return Double(completedCountForSelectedDay) / Double(totalCountForSelectedDay)
+    }
+
+    var progressPercentageForSelectedDay: Int {
+        Int((progressRatioForSelectedDay * 100).rounded())
+    }
+
+    var isSelectedDayCompleted: Bool {
+        totalCountForSelectedDay > 0 && completedCountForSelectedDay == totalCountForSelectedDay
+    }
+
+    var overallCompletedCount: Int {
+        missions.filter(\.isCompleted).count
+    }
+
+    var overallTotalCount: Int {
+        missions.count
+    }
+
+    var nextUnfinishedDayNumber: Int? {
+        for day in availableDays where day.dayNumber != selectedDayNumber {
+            let dayMissions = missions.filter { $0.dayNumber == day.dayNumber }
+            if dayMissions.contains(where: { !$0.isCompleted }) {
+                return day.dayNumber
+            }
+        }
+        return nil
+    }
+
+    func stopDetail(for mission: RoomMission) -> RouteStopItem? {
+        room.itinerary.days
+            .first(where: { $0.dayNumber == mission.dayNumber })?
+            .stops
+            .first(where: { $0.place.id == mission.placeId })
+    }
+
+    // MARK: - 일차 전환
+
+    func selectDay(_ dayNumber: Int) {
+        guard dayNumber != selectedDayNumber else { return }
+        selectedDayNumber = dayNumber
+        haptics.playSelectionTick()
+    }
+
+    // MARK: - 미션 완료 / 취소 토글
+
+    func toggleMission(_ mission: RoomMission) async {
+        guard !updatingMissionIDs.contains(mission.id) else { return }
+        let targetCompleted = !mission.isCompleted
+
+        updatingMissionIDs.insert(mission.id)
+        defer { updatingMissionIDs.remove(mission.id) }
+
+        // 낙관적 UI 반영 (즉각적인 스프링 + 햅틱 피드백)
+        var optimistic = mission
+        optimistic.isCompleted = targetCompleted
+        optimistic.completedBy = targetCompleted ? currentMember.nickname : nil
+        optimistic.completedAt = targetCompleted ? Date() : nil
+        applyMissionUpdate(optimistic, isRemoteEvent: false)
+
+        if targetCompleted {
+            haptics.playMissionComplete()
+            celebrationTrigger += 1
+        } else {
+            haptics.playSelectionTick()
+        }
+
+        do {
+            let confirmed = try await roomService.updateMissionCompletion(
+                mission: mission,
+                isCompleted: targetCompleted,
+                completedBy: targetCompleted ? currentMember.nickname : nil
+            )
+            applyMissionUpdate(confirmed, isRemoteEvent: false)
+        } catch {
+            // 실패 시 원복
+            applyMissionUpdate(mission, isRemoteEvent: false)
+            haptics.playErrorShake()
+        }
+    }
+
+    // MARK: - Supabase Realtime / Mock 스트림 구독
+
+    func observeRealtimeEvents() async {
+        // 초기 최신 상태 동기화
+        if let latestMissions = try? await roomService.fetchMissions(roomId: room.id), !latestMissions.isEmpty {
+            missions = latestMissions.sorted { ($0.dayNumber, $0.stopOrder) < ($1.dayNumber, $1.stopOrder) }
+        }
+        if let latestMembers = try? await roomService.fetchMembers(roomId: room.id), !latestMembers.isEmpty {
+            members = latestMembers
+        }
+
+        let stream = roomService.subscribe(roomId: room.id)
+        for await event in stream {
+            guard !Task.isCancelled else { break }
+            handleRealtimeEvent(event)
+        }
+    }
+
+    /// 로컬 Mock 모드에서 다른 동행자가 다음 미션을 실시간으로 완료하는 장면을 테스트
+    func simulateCompanionCompletingActiveMission() async {
+        guard let target = activeMission else { return }
+        let otherMember = members.first(where: { $0.nickname != currentMember.nickname })?.nickname
+        let simulatedName = otherMember ?? ["지민", "민수", "서연"].first(where: { $0 != currentMember.nickname }) ?? "동행자"
+
+        _ = await roomService.simulateCompanionCompletion(
+            roomId: room.id,
+            mission: target,
+            companionNickname: simulatedName
+        )
+    }
+
+    // MARK: - Private Event Handling
+
+    private func handleRealtimeEvent(_ event: RoomRealtimeEvent) {
+        switch event {
+        case .connectionStateChanged(let state):
+            connectionState = state
+
+        case .missionUpdated(let updated):
+            let previous = missions.first(where: { $0.id == updated.id })
+            let completedByOther = updated.isCompleted
+                && previous?.isCompleted == false
+                && updated.completedBy != currentMember.nickname
+
+            applyMissionUpdate(updated, isRemoteEvent: true)
+
+            if completedByOther {
+                let actor = updated.completedBy ?? "동행자"
+                haptics.playCompanionSyncPulse()
+                companionSyncTrigger += 1
+                showBanner(
+                    RealtimeActivityBanner(
+                        iconName: "checkmark.seal.fill",
+                        title: "\(actor)님이 미션을 완료했어요!",
+                        subtitle: "\(updated.placeName) · 다음 미션으로 자동 전환됨",
+                        isCompanionEvent: true
+                    )
+                )
+            }
+
+        case .missionInserted(let inserted):
+            if !missions.contains(where: { $0.id == inserted.id }) {
+                missions.append(inserted)
+                missions.sort { ($0.dayNumber, $0.stopOrder) < ($1.dayNumber, $1.stopOrder) }
+            }
+
+        case .memberJoined(let newMember):
+            if !members.contains(where: { $0.id == newMember.id || $0.nickname == newMember.nickname }) {
+                members.append(newMember)
+                if newMember.nickname != currentMember.nickname {
+                    haptics.playCompanionSyncPulse()
+                    showBanner(
+                        RealtimeActivityBanner(
+                            iconName: "person.badge.plus",
+                            title: "\(newMember.nickname)님이 방에 합류했어요",
+                            subtitle: "이제 함께 실시간 미션을 진행할 수 있어요",
+                            isCompanionEvent: true
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private func applyMissionUpdate(_ updated: RoomMission, isRemoteEvent: Bool) {
+        if let idx = missions.firstIndex(where: { $0.id == updated.id }) {
+            missions[idx] = updated
+        } else if isRemoteEvent {
+            missions.append(updated)
+            missions.sort { ($0.dayNumber, $0.stopOrder) < ($1.dayNumber, $1.stopOrder) }
+        }
+    }
+
+    private func showBanner(_ banner: RealtimeActivityBanner) {
+        bannerDismissTask?.cancel()
+        activityBanner = banner
+        bannerDismissTask = Task {
+            try? await Task.sleep(for: .seconds(3.6))
+            guard !Task.isCancelled else { return }
+            if activityBanner?.id == banner.id {
+                activityBanner = nil
+            }
+        }
+    }
+}
