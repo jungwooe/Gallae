@@ -8,6 +8,8 @@ enum MissionVerificationAPIError: LocalizedError, Sendable {
     case invalidURL
     case serverError(statusCode: Int, message: String)
     case networkUnavailable
+    case timedOut
+    case invalidImageFormat(String)
 
     var errorDescription: String? {
         switch self {
@@ -20,7 +22,13 @@ enum MissionVerificationAPIError: LocalizedError, Sendable {
                 message
             }
         case .networkUnavailable:
-            "백엔드 인증 서버에 연결할 수 없습니다. FastAPI 서버가 실행 중인지 확인해 주세요."
+            "백엔드 인증 서버에 연결할 수 없습니다. 네트워크 상태를 확인하고 다시 시도해 주세요."
+        case .timedOut:
+            "AI 사진 판별 응답이 지연되고 있어요. 잠시 후 다시 시도해 주세요."
+        case .invalidImageFormat(let detail):
+            detail.isEmpty
+                ? "지원하지 않거나 손상된 이미지 형식이에요. 다른 사진을 선택해 주세요."
+                : detail
         }
     }
 }
@@ -62,6 +70,8 @@ struct MissionVerificationAPIService: MissionVerifying {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch let urlError as URLError where urlError.code == .timedOut {
+            throw MissionVerificationAPIError.timedOut
         } catch {
             throw MissionVerificationAPIError.networkUnavailable
         }
@@ -72,6 +82,12 @@ struct MissionVerificationAPIService: MissionVerifying {
 
         guard (200...299).contains(http.statusCode) else {
             let detail = extractServerDetail(from: data)
+            if http.statusCode == 504 {
+                throw MissionVerificationAPIError.timedOut
+            }
+            if http.statusCode == 400 || http.statusCode == 413 || http.statusCode == 415 {
+                throw MissionVerificationAPIError.invalidImageFormat(detail)
+            }
             throw MissionVerificationAPIError.serverError(statusCode: http.statusCode, message: detail)
         }
 

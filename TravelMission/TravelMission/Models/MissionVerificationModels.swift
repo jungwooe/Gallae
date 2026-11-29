@@ -13,13 +13,17 @@ nonisolated enum MissionVenueRadiusPolicy: Sendable {
         "buam-seokpajeong-museum",
         "seongsu-seoul-forest",
         "seongsu-understands",
+        "seongsu-d-museum",
         "yeonnam-forest-park",
         "mangwon-traditional-market",
+        "mangwon-seoul-battleship-park",
         "mangwon-hangang-cafe",
         "jamsil-seokchon-lake",
+        "jamsil-seokchon-west-lake",
         "jamsil-museum-of-art",
         "jamsil-olympic-park",
         "ikseon-jongmyo-walk",
+        "ikseon-nakwon-arcade",
         "euljiro-sewoon-plaza"
     ]
 
@@ -180,11 +184,12 @@ nonisolated struct MissionVerificationTarget: Identifiable, Hashable, Sendable {
             self.targetCoordinate = RouteCoordinatePoint(lat: 37.5775, lng: 126.9735)
         }
 
-        self.isLargeVenue = MissionVenueRadiusPolicy.isLargeVenue(
-            placeId: mission.placeId,
-            placeName: mission.placeName,
-            missionDescription: mission.missionContent
-        )
+        self.isLargeVenue = stopDetail?.place.isLargeVenue
+            ?? MissionVenueRadiusPolicy.isLargeVenue(
+                placeId: mission.placeId,
+                placeName: mission.placeName,
+                missionDescription: mission.missionContent
+            )
         self.allowedRadiusMeters = isLargeVenue
             ? MissionVenueRadiusPolicy.largeVenueRadiusMeters
             : MissionVenueRadiusPolicy.defaultAlleyRadiusMeters

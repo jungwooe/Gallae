@@ -34,7 +34,7 @@ struct JoinRoomSheet: View {
     @State private var inviteCode: String
     @State private var nickname: String = ""
     @State private var isJoining = false
-    @State private var errorMessage: String?
+    @State private var errorInfo: UserFriendlyErrorInfo?
     @State private var shakeTrigger = 0
 
     @FocusState private var focusedField: FocusField?
@@ -83,23 +83,17 @@ struct JoinRoomSheet: View {
 
                     nicknameSection
 
-                    if let errorMessage {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.footnote)
-                                .foregroundStyle(.red)
-                                .accessibilityHidden(true)
-
-                            Text(errorMessage)
-                                .font(.footnote)
-                                .foregroundStyle(.red)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .background(
-                            Color.red.opacity(0.10),
-                            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    if let errorInfo {
+                        FriendlyErrorBannerView(
+                            errorInfo: errorInfo,
+                            onRetry: canJoin ? {
+                                Task { await performJoin() }
+                            } : nil,
+                            onDismiss: {
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.34, dampingFraction: 0.74)) {
+                                    self.errorInfo = nil
+                                }
+                            }
                         )
                         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                     }
@@ -186,7 +180,7 @@ struct JoinRoomSheet: View {
                     haptics.playSelectionTick()
                     withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.34, dampingFraction: 0.74)) {
                         inputMode = mode
-                        errorMessage = nil
+                        errorInfo = nil
                     }
                     if mode == .qrScan {
                         focusedField = nil
@@ -249,8 +243,8 @@ struct JoinRoomSheet: View {
                         if clean != newValue {
                             inviteCode = clean
                         }
-                        if errorMessage != nil {
-                            errorMessage = nil
+                        if errorInfo != nil {
+                            errorInfo = nil
                         }
                     }
 
@@ -346,7 +340,7 @@ struct JoinRoomSheet: View {
                 withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.36, dampingFraction: 0.78)) {
                     inviteCode = detectedCode
                     inputMode = .code
-                    errorMessage = nil
+                    errorInfo = nil
                 }
             }
         }
@@ -393,7 +387,7 @@ struct JoinRoomSheet: View {
         guard canJoin else { return }
         focusedField = nil
         isJoining = true
-        errorMessage = nil
+        errorInfo = nil
         defer { isJoining = false }
 
         let cleanedName = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -411,7 +405,7 @@ struct JoinRoomSheet: View {
             haptics.playErrorShake()
             shakeTrigger += 1
             withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 0.72)) {
-                errorMessage = error.localizedDescription
+                errorInfo = AppErrorMapper.map(error, context: "동행자 방 입장")
             }
         }
     }

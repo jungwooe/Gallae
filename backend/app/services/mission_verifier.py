@@ -14,6 +14,7 @@ from google import genai
 from google.genai import types
 
 from app.core.config import get_settings
+from app.data.seed_places_seoul import PLACES_BY_ID
 from app.models.mission import GeminiMissionJudgment, MissionVerifyResponse
 
 # 서울 골목 권역 기본 반경 150m, 공원·대형 장소 250m
@@ -25,6 +26,14 @@ SOFT_LOCK_FAILURE_THRESHOLD = 2
 
 # 업로드 이미지 안전 상한 (클라이언트는 최대 768x768 JPEG 전송, 서버도 10MB 방어선 유지)
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+# 허용 이미지 시그니처(매직 바이트) 기반 포맷 검증 상수
+HEIF_BRANDS: frozenset[bytes] = frozenset(
+    {b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1", b"heim", b"heis"}
+)
+ALLOWED_IMAGE_MIME_TYPES: frozenset[str] = frozenset(
+    {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "image/heif"}
+)
 
 # 서울 5개 파일럿 권역 자체 시드 DB 내 공원·대형 장소 목록 (250m 반경 적용)
 LARGE_VENUE_PLACE_IDS: frozenset[str] = frozenset(
@@ -154,8 +163,13 @@ def resolve_allowed_radius_meters(
     if is_large_venue is False:
         return DEFAULT_ALLEY_RADIUS_METERS
 
-    if place_id and place_id.strip().lower() in LARGE_VENUE_PLACE_IDS:
-        return LARGE_VENUE_RADIUS_METERS
+    if place_id:
+        normalized_id = place_id.strip().lower()
+        seed_place = PLACES_BY_ID.get(normalized_id)
+        if seed_place is not None and getattr(seed_place, "is_large_venue", False):
+            return LARGE_VENUE_RADIUS_METERS
+        if normalized_id in LARGE_VENUE_PLACE_IDS:
+            return LARGE_VENUE_RADIUS_METERS
 
     searchable_text = f"{place_name or ''} {mission_description}"
     if any(keyword in searchable_text for keyword in LARGE_VENUE_KEYWORDS):
@@ -164,8 +178,41 @@ def resolve_allowed_radius_meters(
     return DEFAULT_ALLEY_RADIUS_METERS
 
 
+def detect_and_validate_image_format(image_bytes: bytes, declared_mime_type: str = "image/jpeg") -> str:
+    """매직 바이트로 실제 이미지 포맷(JPEG/PNG/WebP/HEIC)을 검증하고 정규화된 MIME을 반환합니다."""
+    if not image_bytes:
+        raise MissionVerificationError("인증 사진 데이터가 비어 있습니다.", status_code=400)
+    if len(image_bytes) > MAX_IMAGE_BYTES:
+        raise MissionVerificationError("이미지 용량이 너무 큽니다. 최대 10MB 이하 사진을 사용해 주세요.", status_code=413)
+
+    detected_mime: str | None = None
+    if image_bytes.startswith(b"\xff\xd8\xff"):
+        detected_mime = "image/jpeg"
+    elif image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        detected_mime = "image/png"
+    elif len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        detected_mime = "image/webp"
+    elif len(image_bytes) >= 12 and image_bytes[4:8] == b"ftyp" and image_bytes[8:12] in HEIF_BRANDS:
+        detected_mime = "image/heic"
+
+    if detected_mime is None:
+        raise MissionVerificationError(
+            "지원하지 않거나 손상된 이미지 형식이에요. JPEG, PNG, WebP 또는 HEIC 사진을 사용해 주세요.",
+            status_code=400,
+        )
+
+    cleaned_declared = (declared_mime_type or "").split(";", 1)[0].strip().lower()
+    if cleaned_declared and cleaned_declared not in ALLOWED_IMAGE_MIME_TYPES and cleaned_declared != "application/octet-stream":
+        raise MissionVerificationError(
+            "지원하지 않는 파일 형식이에요. 사진 파일(JPEG, PNG, WebP, HEIC)을 올려주세요.",
+            status_code=400,
+        )
+
+    return detected_mime
+
+
 def decode_base64_image(raw_base64: str, default_mime_type: str = "image/jpeg") -> tuple[bytes, str]:
-    """Base64 문자열(data URI 접두어 포함 가능)을 바이트와 MIME 타입으로 디코딩합니다."""
+    """Base64 문자열(data URI 접두어 포함 가능)을 바이트와 MIME 타입으로 디코딩하고 포맷을 검증합니다."""
     cleaned = raw_base64.strip()
     mime_type = default_mime_type
 
@@ -179,14 +226,10 @@ def decode_base64_image(raw_base64: str, default_mime_type: str = "image/jpeg") 
     try:
         image_bytes = base64.b64decode(cleaned, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise MissionVerificationError("올바른 Base64 이미지 형식이 아닙니다.", status_code=400) from exc
+        raise MissionVerificationError("올바른 Base64 이미지 형식이 아닙니다. 사진을 다시 선택해 주세요.", status_code=400) from exc
 
-    if not image_bytes:
-        raise MissionVerificationError("인증 사진 데이터가 비어 있습니다.", status_code=400)
-    if len(image_bytes) > MAX_IMAGE_BYTES:
-        raise MissionVerificationError("이미지 용량이 너무 큽니다 (최대 10MB).", status_code=413)
-
-    return image_bytes, mime_type
+    verified_mime = detect_and_validate_image_format(image_bytes, declared_mime_type=mime_type)
+    return image_bytes, verified_mime
 
 
 def _build_mission_tracking_key(data: MissionVerificationInput) -> str:
@@ -255,8 +298,19 @@ def evaluate_photo_with_gemini(
             ),
         )
     except Exception as exc:  # pragma: no cover - external network failure
+        err_text = str(exc).lower()
+        if "timeout" in err_text or "timed out" in err_text or isinstance(exc, TimeoutError):
+            raise MissionVerificationError(
+                "AI 사진 판별 응답이 지연되고 있어요. 네트워크 상태를 확인하고 잠시 후 다시 시도해 주세요.",
+                status_code=504,
+            ) from exc
+        if "429" in err_text or "resource_exhausted" in err_text or "quota" in err_text:
+            raise MissionVerificationError(
+                "AI 인증 요청이 잠시 몰렸어요. 몇 초 뒤 다시 시도해 주세요.",
+                status_code=429,
+            ) from exc
         raise MissionVerificationError(
-            f"Gemini AI 판별 호출에 실패했습니다: {exc}",
+            "Gemini AI 판별 서버와 통신하지 못했어요. 잠시 후 다시 시도해 주세요.",
             status_code=502,
         ) from exc
 
@@ -287,10 +341,15 @@ def verify_mission(
     tracker: SoftLockTracker | None = None,
 ) -> MissionVerifyResponse:
     """1차 GPS 거리 검증 -> 소프트 락 체크 -> 2차 Gemini AI 판별 파이프라인을 실행합니다."""
-    if not data.image_bytes:
-        raise MissionVerificationError("인증 사진 데이터가 비어 있습니다.", status_code=400)
-    if len(data.image_bytes) > MAX_IMAGE_BYTES:
-        raise MissionVerificationError("이미지 용량이 너무 큽니다 (최대 10MB).", status_code=413)
+    verified_mime = detect_and_validate_image_format(data.image_bytes, declared_mime_type=data.mime_type)
+
+    coords = (data.current_lat, data.current_lng, data.target_lat, data.target_lng)
+    if not all(math.isfinite(c) for c in coords):
+        raise MissionVerificationError("유효한 GPS 좌표가 아닙니다. 위치 정보를 다시 확인해 주세요.", status_code=400)
+    if not (-90.0 <= data.current_lat <= 90.0 and -90.0 <= data.target_lat <= 90.0):
+        raise MissionVerificationError("위도 값은 -90도에서 90도 사이여야 합니다.", status_code=422)
+    if not (-180.0 <= data.current_lng <= 180.0 and -180.0 <= data.target_lng <= 180.0):
+        raise MissionVerificationError("경도 값은 -180도에서 180도 사이여야 합니다.", status_code=422)
 
     active_tracker = tracker or _soft_lock_tracker
     mission_key = _build_mission_tracking_key(data)
@@ -357,7 +416,7 @@ def verify_mission(
     judge = ai_judge_fn or evaluate_photo_with_gemini
     judgment = judge(
         data.image_bytes,
-        data.mime_type,
+        verified_mime,
         data.mission_description,
         data.place_name,
     )

@@ -1,13 +1,15 @@
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
+from app.data.seed_places_seoul import ALL_SEOUL_PLACES, PLACES_BY_REGION
 from app.models.mission import MissionVerifyRequest, MissionVerifyResponse
 from app.services.mission_verifier import (
     MissionVerificationError,
     MissionVerificationInput,
     decode_base64_image,
+    detect_and_validate_image_format,
     verify_mission,
 )
 
@@ -55,14 +57,15 @@ async def _extract_verification_input(request: Request) -> MissionVerificationIn
         uploaded = form.get("image") or form.get("photo") or form.get("file")
         if isinstance(uploaded, UploadFile):
             image_bytes = await uploaded.read()
-            mime_type = uploaded.content_type or "image/jpeg"
+            raw_mime = uploaded.content_type or "image/jpeg"
+            mime_type = detect_and_validate_image_format(image_bytes, declared_mime_type=raw_mime)
         elif form_dict.get("image_base64"):
             image_bytes, mime_type = decode_base64_image(
                 str(form_dict["image_base64"]),
                 default_mime_type=str(form_dict.get("mime_type") or "image/jpeg"),
             )
         else:
-            raise HTTPException(status_code=422, detail="Missing image file or image_base64 field")
+            raise HTTPException(status_code=422, detail="인증 사진 파일(image) 또는 image_base64 필드가 필요합니다.")
 
         return MissionVerificationInput(
             mission_description=mission_description,
@@ -158,3 +161,34 @@ async def post_verify_mission(request: Request) -> MissionVerifyResponse:
         return await run_in_threadpool(verify_mission, verification_input)
     except MissionVerificationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@router.get("/pool", summary="서울 5개 파일럿 권역 사진 미션 풀 조회")
+def list_mission_pool(
+    region_slug: str | None = Query(default=None, description="특정 권역 슬러그로 필터링 (미지정 시 전체 5개 권역 반환)")
+) -> dict[str, object]:
+    """자체 시드 DB 기반 장소별 사진 미션 문구 풀과 GPS 반경 정보를 반환합니다."""
+    if region_slug is not None:
+        places = PLACES_BY_REGION.get(region_slug)
+        if places is None:
+            raise HTTPException(status_code=404, detail=f"알 수 없는 권역입니다: {region_slug}")
+    else:
+        places = ALL_SEOUL_PLACES
+
+    items = [
+        {
+            "place_id": place.id,
+            "region_slug": place.region_slug,
+            "place_name": place.name,
+            "category": place.category,
+            "is_large_venue": getattr(place, "is_large_venue", False),
+            "allowed_radius_meters": 250 if getattr(place, "is_large_venue", False) else 150,
+            "mission_prompts": list(getattr(place, "mission_prompts", [])),
+        }
+        for place in places
+    ]
+    return {
+        "count": len(items),
+        "total_missions": sum(len(item["mission_prompts"]) for item in items),
+        "items": items,
+    }

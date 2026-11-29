@@ -4,25 +4,45 @@ from app.main import app
 
 client = TestClient(app)
 
+PILOT_REGION_SLUGS = (
+    "seochon-buamdong",
+    "seongsu-seoulforest",
+    "yeonnam-mangwon",
+    "jamsil-songridangil",
+    "ikseon-euljiro",
+)
+
 
 def _to_minutes(hhmm: str) -> int:
     hour, minute = hhmm.split(":")
     return int(hour) * 60 + int(minute)
 
 
-def test_seochon_seed_places_have_cluster_and_parking_fields() -> None:
-    response = client.get("/api/routes/places")
-    assert response.status_code == 200
-    places = response.json()
-    assert len(places) == 12
+def test_all_five_pilot_regions_have_rich_seed_metadata_and_mission_pool() -> None:
+    total_places = 0
+    for slug in PILOT_REGION_SLUGS:
+        response = client.get("/api/routes/places", params={"region_slug": slug})
+        assert response.status_code == 200
+        places = response.json()
+        assert len(places) >= 12, f"{slug} should have at least 12 curated places"
+        total_places += len(places)
 
-    counts = {"attraction": 0, "cafe": 0, "restaurant": 0}
-    for place in places:
-        counts[place["category"]] += 1
-        assert isinstance(place["cluster"], str) and len(place["cluster"]) > 0
-        assert "parking_walk_min" in place
+        categories = {p["category"] for p in places}
+        assert categories == {"attraction", "cafe", "restaurant"}
 
-    assert counts == {"attraction": 5, "cafe": 3, "restaurant": 4}
+        for place in places:
+            # 실제 서울 권역 위경도 범위 검증
+            assert 37.48 <= place["lat"] <= 37.62
+            assert 126.85 <= place["lng"] <= 127.15
+            assert isinstance(place["cluster"], str) and len(place["cluster"]) > 0
+            assert "parking_walk_min" in place
+            assert isinstance(place["parking_note"], str) and len(place["parking_note"]) > 0
+            assert place["walk_difficulty"] in {"easy", "moderate", "hill"}
+            assert "-" in place["operating_hours"]
+            assert isinstance(place["is_large_venue"], bool)
+            assert isinstance(place["mission_prompts"], list) and len(place["mission_prompts"]) >= 2
+
+    assert total_places >= 60
 
 
 def test_multiday_trip_returns_distinct_days_and_regions() -> None:
@@ -43,10 +63,13 @@ def test_multiday_trip_returns_distinct_days_and_regions() -> None:
     assert len(body["days"]) == 3
     assert [d["day_number"] for d in body["days"]] == [1, 2, 3]
 
-    # 3일간 서로 다른 서울 파일럿 권역 배정
+    # 3일간 서로 다른 서울 파일럿 권역 배정 + 모든 스팟에 개성 있는 사진 미션 배정
     region_slugs = [d["region_slug"] for d in body["days"]]
     assert len(set(region_slugs)) == 3
     assert region_slugs[0] == "seochon-buamdong"
+    for day in body["days"]:
+        for stop in day["stops"]:
+            assert isinstance(stop["recommended_mission"], str) and len(stop["recommended_mission"]) >= 10
 
 
 def test_first_to_second_same_cluster_within_350m_all_transports() -> None:
@@ -175,6 +198,60 @@ def test_meal_time_windows_on_seochon_day() -> None:
     dinner_min = _to_minutes(restaurants[1]["arrival_time"])
     assert 11 * 60 + 30 <= lunch_min <= 13 * 60 + 15
     assert 17 * 60 + 15 <= dinner_min <= 19 * 60 + 30
+
+
+def test_ortools_variation_seed_produces_diverse_constraint_compliant_routes() -> None:
+    distinct_place_sets: set[tuple[str, ...]] = set()
+    for seed in range(6):
+        resp = client.post(
+            "/api/routes/recommend",
+            json={
+                "region_slug": "seongsu-seoulforest",
+                "transport": "publicTransit",
+                "duration": "dayTrip",
+                "party_size": "duo",
+                "relationship": "coupleDate",
+                "variation_seed": seed,
+            },
+        )
+        assert resp.status_code == 200
+        day = resp.json()["days"][0]
+        assert day["transit_hop_count"] <= 2
+        assert day["stops"][1]["distance_km_from_prev"] <= 0.35
+        distinct_place_sets.add(tuple(stop["place"]["id"] for stop in day["stops"]))
+
+    # 최소 3가지 이상의 서로 다른 동선 조합을 생성해야 함
+    assert len(distinct_place_sets) >= 3
+
+
+def test_ortools_respects_exclude_place_ids() -> None:
+    first_resp = client.post(
+        "/api/routes/recommend",
+        json={
+            "region_slug": "ikseon-euljiro",
+            "transport": "publicTransit",
+            "duration": "dayTrip",
+            "party_size": "duo",
+            "relationship": "coupleDate",
+        },
+    ).json()
+    first_ids = [s["place"]["id"] for s in first_resp["days"][0]["stops"]]
+    excluded_target = first_ids[0]
+
+    second_resp = client.post(
+        "/api/routes/recommend",
+        json={
+            "region_slug": "ikseon-euljiro",
+            "transport": "publicTransit",
+            "duration": "dayTrip",
+            "party_size": "duo",
+            "relationship": "coupleDate",
+            "exclude_place_ids": [excluded_target],
+        },
+    )
+    assert second_resp.status_code == 200
+    second_ids = [s["place"]["id"] for s in second_resp.json()["days"][0]["stops"]]
+    assert excluded_target not in second_ids
 
 
 def test_swap_respects_car_parking_constraint_and_updates_day() -> None:

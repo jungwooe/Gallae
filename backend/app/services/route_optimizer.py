@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import math
+import random
 from ortools.constraint_solver import pywrapcp, routing_enums_pb2
 
 from app.data.seed_places_seoul import PLACES_BY_ID, PLACES_BY_REGION
@@ -19,6 +20,7 @@ from app.data.seed_regions import PILOT_SEOUL_REGIONS
 from app.models.route import (
     CoordinatePoint,
     DayRoute,
+    PartySize,
     Place,
     RouteRecommendRequest,
     RouteRecommendResponse,
@@ -142,8 +144,68 @@ def _filter_by_transport(places: list[Place], transport: TransportMode) -> list[
     return list(places)
 
 
-def _affinity_score(place: Place, relationship: str) -> float:
-    return 3.0 if relationship in place.tags else 0.0
+def _parse_operating_window_minutes(operating_hours: str) -> tuple[int, int]:
+    """'HH:MM-HH:MM' 문자열을 (오픈 분, 마감 분) 튜플로 변환합니다."""
+    try:
+        open_str, close_str = operating_hours.split("-", 1)
+        o_h, o_m = open_str.strip().split(":")
+        c_h, c_m = close_str.strip().split(":")
+        open_min = int(o_h) * 60 + int(o_m)
+        close_min = int(c_h) * 60 + int(c_m)
+        if close_min <= open_min:
+            close_min = 24 * 60
+        return open_min, close_min
+    except ValueError:
+        return 0, 24 * 60
+
+
+def _pick_mission_prompt(place: Place, seed_offset: int = 0) -> str:
+    """장소별 사진 미션 풀에서 시드 기반으로 개성 있는 미션 문구를 선택합니다."""
+    if place.mission_prompts:
+        idx = abs(seed_offset) % len(place.mission_prompts)
+        return place.mission_prompts[idx]
+    return f"{place.name}에서 {place.signature}이(가) 잘 보이도록 현장 인증샷 남기기"
+
+
+def _affinity_score(
+    place: Place,
+    relationship: str,
+    party_size: PartySize = "duo",
+    transport: TransportMode = "walking",
+) -> float:
+    score = 3.0 if relationship in place.tags else 0.0
+
+    # 인원 규모별 현실 선호 보정
+    if party_size == "solo" and any(t in place.tags for t in ("soloHealing", "soloPhotoWalk", "soloGourmet")):
+        score += 1.2
+    elif party_size == "largeGroup":
+        if place.is_large_venue or any(t in place.tags for t in ("groupSocial", "workshopMT")):
+            score += 1.5
+        if place.parking_walk_min == 0:
+            score += 0.6
+    elif party_size == "smallGroup" and any(t in place.tags for t in ("familyTrip", "friendsGathering")):
+        score += 0.8
+
+    # 도보 이동 시 부모님 효도·가족 여행은 급경사 언덕(hill)에 부드러운 페널티 부여
+    if transport == "walking" and place.walk_difficulty == "hill":
+        if relationship in ("parentsCare", "familyTrip"):
+            score -= 1.5
+        else:
+            score -= 0.3
+
+    return score
+
+
+def _variation_jitter(
+    place_id: str,
+    rng: random.Random | None,
+    magnitude: float = 2.6,
+) -> float:
+    if rng is None:
+        return 0.0
+    # place_id를 함께 섞어 결정적 다양성 보너스 계산
+    local_seed = sum((idx + 1) * ord(ch) for idx, ch in enumerate(place_id)) + rng.randint(0, 10_000)
+    return random.Random(local_seed).uniform(0.0, magnitude)
 
 
 def _is_valid_first_pair(first: Place, second: Place) -> bool:
@@ -176,40 +238,67 @@ def _select_day_places(
     region_slug: str,
     transport: TransportMode,
     relationship: str,
+    party_size: PartySize = "duo",
+    variation_seed: int | None = None,
+    exclude_place_ids: set[str] | None = None,
+    start_min_of_day: int = 10 * 60,
 ) -> tuple[list[Place], tuple[str, str], str | None, str | None]:
     """단일 일차에 배치할 장소(5~6개)와 1차→2차 클러스터 앵커 쌍, 점심/저녁 식당 ID를 선별합니다."""
     raw_pool = PLACES_BY_REGION.get(region_slug, PLACES_BY_REGION["seochon-buamdong"])
-    pool = _filter_by_transport(raw_pool, transport)
+    base_pool = _filter_by_transport(raw_pool, transport)
 
-    # 1차(오전 명소) → 2차(같은 클러스터 350m 이내 점심 식당 또는 인접 명소) 앵커 쌍 탐색
-    attractions = sorted(
-        [p for p in pool if p.category == "attraction"],
-        key=lambda p: (-_affinity_score(p, relationship), p.lat),
-    )
-    lunch_restaurants = sorted(
-        [p for p in pool if p.category == "restaurant" and p.meal_slot in ("lunch", "both")],
-        key=lambda p: (-(_affinity_score(p, relationship) + (1.0 if p.meal_slot == "lunch" else 0.0)), p.lat),
-    )
+    # 제외 요청 장소는 제약 충족이 가능한 범위에서 우선 제외
+    excluded = exclude_place_ids or set()
+    filtered_pool = [p for p in base_pool if p.id not in excluded]
+    pool = filtered_pool if len(filtered_pool) >= 5 else base_pool
 
-    anchor_pair: tuple[Place, Place] | None = None
-    # 우선순위 1: 오전 명소 -> 같은 클러스터 <= 350m 점심 식당 (가장 자연스러운 1차→2차 흐름!)
+    rng = random.Random(variation_seed) if variation_seed is not None else None
+    jitter_by_id = {p.id: _variation_jitter(p.id, rng) for p in pool}
+
+    def rank_score(place: Place, extra_bonus: float = 0.0) -> float:
+        return _affinity_score(place, relationship, party_size, transport) + extra_bonus + jitter_by_id[place.id]
+
+    def morning_open_bonus(place: Place) -> float:
+        open_min, _ = _parse_operating_window_minutes(place.operating_hours)
+        return 0.9 if open_min <= start_min_of_day + 60 else -0.4
+
+    # 1차(오전 명소) → 2차(같은 클러스터 350m 이내 점심 식당 또는 인접 명소) 앵커 쌍 후보 수집
+    attractions = [p for p in pool if p.category == "attraction"]
+    lunch_restaurants = [p for p in pool if p.category == "restaurant" and p.meal_slot in ("lunch", "both")]
+
+    # 우선순위 1: 오전 명소 -> 같은 클러스터 <= 350m 점심 식당 쌍 모두 수집 후 점수로 선택
+    primary_pairs: list[tuple[float, Place, Place]] = []
     for attr in attractions:
         for rest in lunch_restaurants:
             if _is_valid_first_pair(attr, rest):
-                anchor_pair = (attr, rest)
-                break
-        if anchor_pair:
-            break
+                pair_score = (
+                    rank_score(attr, morning_open_bonus(attr))
+                    + rank_score(rest, 1.0 if rest.meal_slot == "lunch" else 0.0)
+                )
+                primary_pairs.append((pair_score, attr, rest))
+
+    anchor_pair: tuple[Place, Place] | None = None
+    if primary_pairs:
+        primary_pairs.sort(key=lambda item: (-item[0], item[1].lat, item[2].lat))
+        if variation_seed is not None and len(primary_pairs) > 1:
+            # 상위 다양성 후보군에서 시드별 앵커 분산
+            top_window = primary_pairs[: min(len(primary_pairs), 4)]
+            chosen_tuple = top_window[variation_seed % len(top_window)]
+            anchor_pair = (chosen_tuple[1], chosen_tuple[2])
+        else:
+            anchor_pair = (primary_pairs[0][1], primary_pairs[0][2])
 
     # 우선순위 2: 같은 클러스터 <= 350m 임의의 (명소 -> 다른 장소)
     if anchor_pair is None:
+        secondary_pairs: list[tuple[float, Place, Place]] = []
         for attr in attractions:
             for other in pool:
                 if _is_valid_first_pair(attr, other):
-                    anchor_pair = (attr, other)
-                    break
-            if anchor_pair:
-                break
+                    secondary_pairs.append((rank_score(attr, morning_open_bonus(attr)) + rank_score(other), attr, other))
+        if secondary_pairs:
+            secondary_pairs.sort(key=lambda item: (-item[0], item[1].lat))
+            pick_idx = (variation_seed % min(len(secondary_pairs), 3)) if variation_seed is not None else 0
+            anchor_pair = (secondary_pairs[pick_idx][1], secondary_pairs[pick_idx][2])
 
     # 우선순위 3: 같은 클러스터 <= 350m 임의 쌍
     if anchor_pair is None:
@@ -245,7 +334,12 @@ def _select_day_places(
             if p.id not in chosen_ids and p.category == "restaurant" and p.meal_slot in ("lunch", "both")
         ]
         if avail_lunch:
-            avail_lunch.sort(key=lambda p: (-_affinity_score(p, relationship), haversine_km(second_place.lat, second_place.lng, p.lat, p.lng)))
+            avail_lunch.sort(
+                key=lambda p: (
+                    -rank_score(p, 1.0 if p.meal_slot == "lunch" else 0.0),
+                    haversine_km(second_place.lat, second_place.lng, p.lat, p.lng),
+                )
+            )
             lunch_place = avail_lunch[0]
             chosen.append(lunch_place)
             chosen_ids.add(lunch_place.id)
@@ -259,7 +353,7 @@ def _select_day_places(
     if avail_dinner:
         avail_dinner.sort(
             key=lambda p: (
-                -(_affinity_score(p, relationship) + (1.2 if p.meal_slot == "dinner" else 0.0)),
+                -rank_score(p, 1.2 if p.meal_slot == "dinner" else 0.0),
                 -p.lat,
             )
         )
@@ -272,7 +366,7 @@ def _select_day_places(
     if avail_cafes:
         avail_cafes.sort(
             key=lambda p: (
-                -_affinity_score(p, relationship),
+                -rank_score(p),
                 haversine_km(second_place.lat, second_place.lng, p.lat, p.lng),
             )
         )
@@ -286,7 +380,7 @@ def _select_day_places(
     ]
     avail_attractions.sort(
         key=lambda p: (
-            -_affinity_score(p, relationship),
+            -rank_score(p),
             haversine_km(first_place.lat, first_place.lng, p.lat, p.lng),
         )
     )
@@ -636,6 +730,7 @@ def _assemble_day_route(
     solver_status: str,
     lunch_id: str | None = None,
     dinner_id: str | None = None,
+    variation_seed: int | None = None,
 ) -> DayRoute:
     stops: list[RouteStop] = []
     polyline: list[CoordinatePoint] = []
@@ -662,6 +757,7 @@ def _assemble_day_route(
         total_travel += travel_from_prev
         total_stay += place.stay_minutes
 
+        mission_seed = (variation_seed or 0) + day_number * 7 + order_idx
         stops.append(
             RouteStop(
                 order=order_idx,
@@ -672,6 +768,7 @@ def _assemble_day_route(
                 distance_km_from_prev=round(dist_from_prev, 2),
                 travel_mode_from_prev=travel_mode,
                 slot_label=_slot_label_for_place(place, arrival_min, lunch_id, dinner_id),
+                recommended_mission=_pick_mission_prompt(place, seed_offset=mission_seed),
             )
         )
         polyline.append(CoordinatePoint(lat=place.lat, lng=place.lng))
@@ -706,13 +803,19 @@ def recommend_route(req: RouteRecommendRequest) -> RouteRecommendResponse:
     start_min = parse_start_minutes(req.start_time)
     total_days = DURATION_TO_DAYS.get(req.duration, 1)
     day_regions = _regions_for_multiday(req.region_slug, total_days)
+    exclude_set = set(req.exclude_place_ids)
 
     day_routes: list[DayRoute] = []
     for day_idx, region_slug in enumerate(day_regions, start=1):
+        day_seed = (req.variation_seed + (day_idx - 1) * 13) if req.variation_seed is not None else None
         selected_places, anchor_pair_ids, lunch_id, dinner_id = _select_day_places(
             region_slug=region_slug,
             transport=req.transport,
             relationship=req.relationship,
+            party_size=req.party_size,
+            variation_seed=day_seed,
+            exclude_place_ids=exclude_set,
+            start_min_of_day=start_min,
         )
         scheduled, solver_status = _solve_day_with_ortools(
             places=selected_places,
@@ -731,6 +834,7 @@ def recommend_route(req: RouteRecommendRequest) -> RouteRecommendResponse:
                 solver_status=solver_status,
                 lunch_id=lunch_id,
                 dinner_id=dinner_id,
+                variation_seed=day_seed,
             )
         )
 
@@ -874,7 +978,7 @@ def swap_place_in_route(req: RouteSwapRequest) -> RouteSwapResponse:
     ranked_candidates.sort(
         key=lambda c: (
             c.detour_km,
-            -_affinity_score(c.place, req.relationship),
+            -_affinity_score(c.place, req.relationship, req.party_size, req.transport),
         )
     )
 

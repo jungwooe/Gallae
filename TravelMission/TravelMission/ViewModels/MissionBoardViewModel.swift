@@ -25,14 +25,19 @@ final class MissionBoardViewModel {
     private(set) var companionSyncTrigger: Int = 0
     private(set) var verificationComments: [UUID: String] = [:]
     private(set) var softLockPassedMissionIDs: Set<UUID> = []
+    private(set) var savedPhotoCount: Int = 0
+    private(set) var syncErrorInfo: UserFriendlyErrorInfo?
 
     private let roomService: any RoomServicing
+    let mediaStorage: any MissionMediaStoring
     private let haptics = HapticsManager.shared
     private var bannerDismissTask: Task<Void, Never>?
+    private var pendingRetryAction: (() async -> Void)?
 
     init(
         session: RoomSession,
-        roomService: any RoomServicing = CompanionRoomService.shared
+        roomService: any RoomServicing = CompanionRoomService.shared,
+        mediaStorage: any MissionMediaStoring = LocalMissionMediaStorage.shared
     ) {
         self.room = session.room
         self.currentMember = session.currentMember
@@ -42,6 +47,7 @@ final class MissionBoardViewModel {
         self.connectionState = session.connectionMode == .mockLocal ? .mockLocal : .connecting
         self.selectedDayNumber = session.room.itinerary.days.first?.dayNumber ?? 1
         self.roomService = roomService
+        self.mediaStorage = mediaStorage
     }
 
     // MARK: - 파생 상태
@@ -159,24 +165,54 @@ final class MissionBoardViewModel {
                 completedBy: targetCompleted ? currentMember.nickname : nil
             )
             applyMissionUpdate(confirmed, isRemoteEvent: false)
+            syncErrorInfo = nil
+            pendingRetryAction = nil
         } catch {
-            // 실패 시 원복
+            // 실패 시 원복 + 사용자 친화적 한국어 안내 및 재시도 버튼 제공
             applyMissionUpdate(mission, isRemoteEvent: false)
+            syncErrorInfo = AppErrorMapper.map(error, context: "미션 상태 동기화")
+            pendingRetryAction = { [weak self] in
+                await self?.toggleMission(mission)
+            }
             haptics.playErrorShake()
         }
     }
 
-    // MARK: - GPS + AI 사진 미션 인증 통과 후 실시간 완료 반영
+    // MARK: - GPS + AI 사진 미션 인증 통과 후 실시간 완료 반영 & 추억 사진 저장
 
     func completeMissionAfterVerification(
         _ mission: RoomMission,
-        response: MissionVerifyResponse
+        response: MissionVerifyResponse,
+        photo: PreparedMissionPhoto?
     ) async {
         guard response.passed else { return }
 
         verificationComments[mission.id] = response.comment
         if response.softLockApplied {
             softLockPassedMissionIDs.insert(mission.id)
+        }
+
+        // 인증 통과 사진을 스토리지 추상화 레이어(로컬 / 향후 Cloudflare R2)에 보존
+        if let photo {
+            let photoRecord = MissionPhotoRecord(
+                id: UUID(),
+                roomId: room.id,
+                missionId: mission.id,
+                dayNumber: mission.dayNumber,
+                stopOrder: mission.stopOrder,
+                placeId: mission.placeId,
+                placeName: mission.placeName,
+                category: mission.category,
+                missionContent: mission.missionContent,
+                aiComment: response.comment,
+                capturedBy: currentMember.nickname,
+                capturedAt: Date(),
+                storageKey: "",
+                remoteURLString: nil
+            )
+            if (try? await mediaStorage.saveMissionPhoto(jpegData: photo.jpegData, metadata: photoRecord)) != nil {
+                await refreshSavedPhotoCount()
+            }
         }
 
         // 이미 완료 처리 중이 아니라면 Supabase room_missions에 완료 상태 업데이트 -> 동행자 전원 실시간 동기화
@@ -209,9 +245,57 @@ final class MissionBoardViewModel {
                     completedBy: currentMember.nickname
                 )
                 applyMissionUpdate(confirmed, isRemoteEvent: false)
+                syncErrorInfo = nil
+                pendingRetryAction = nil
             } catch {
                 applyMissionUpdate(mission, isRemoteEvent: false)
+                syncErrorInfo = AppErrorMapper.map(error, context: "실시간 미션 완료 반영")
+                pendingRetryAction = { [weak self] in
+                    await self?.completeMissionAfterVerification(mission, response: response, photo: nil)
+                }
                 haptics.playErrorShake()
+            }
+        }
+    }
+
+    func refreshSavedPhotoCount() async {
+        if let records = try? await mediaStorage.loadPhotoRecords(for: room.id) {
+            savedPhotoCount = records.count
+        }
+    }
+
+    func retryLastFailedAction() async {
+        let action = pendingRetryAction
+        syncErrorInfo = nil
+        pendingRetryAction = nil
+        if let action {
+            await action()
+        } else {
+            await refreshLatestRoomState()
+        }
+    }
+
+    func dismissSyncError() {
+        syncErrorInfo = nil
+        pendingRetryAction = nil
+    }
+
+    func refreshLatestRoomState() async {
+        do {
+            let latestMissions = try await roomService.fetchMissions(roomId: room.id)
+            if !latestMissions.isEmpty {
+                missions = latestMissions.sorted { ($0.dayNumber, $0.stopOrder) < ($1.dayNumber, $1.stopOrder) }
+            }
+            let latestMembers = try await roomService.fetchMembers(roomId: room.id)
+            if !latestMembers.isEmpty {
+                members = latestMembers
+            }
+            syncErrorInfo = nil
+            pendingRetryAction = nil
+        } catch {
+            syncErrorInfo = AppErrorMapper.map(error, context: "미션 보드 새로고침")
+            pendingRetryAction = { [weak self] in
+                await self?.refreshLatestRoomState()
             }
         }
     }
@@ -219,13 +303,9 @@ final class MissionBoardViewModel {
     // MARK: - Supabase Realtime / Mock 스트림 구독
 
     func observeRealtimeEvents() async {
+        await refreshSavedPhotoCount()
         // 초기 최신 상태 동기화
-        if let latestMissions = try? await roomService.fetchMissions(roomId: room.id), !latestMissions.isEmpty {
-            missions = latestMissions.sorted { ($0.dayNumber, $0.stopOrder) < ($1.dayNumber, $1.stopOrder) }
-        }
-        if let latestMembers = try? await roomService.fetchMembers(roomId: room.id), !latestMembers.isEmpty {
-            members = latestMembers
-        }
+        await refreshLatestRoomState()
 
         let stream = roomService.subscribe(roomId: room.id)
         for await event in stream {

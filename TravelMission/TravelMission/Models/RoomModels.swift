@@ -247,10 +247,37 @@ nonisolated enum MissionPromptCatalog {
         "euljiro-horangii-coffee": "보행데크 감성과 함께 시그니처 라떼·후르츠 산도 한 컷 기록하기",
         "ikseon-changsudang-kitchen": "편백나무 찜 뚜껑을 여는 순간을 타이밍 맞춰 촬영하기",
         "euljiro-eulji-myeonok": "을지로 노포에서 첫 국물 한 모금 마시고 찐 미식 표정 남기기",
-        "euljiro-manseon-hof": "힙지로 골목의 야장 분위기 속에서 오늘 하루 하이라이트 건배하기"
+        "euljiro-manseon-hof": "힙지로 골목의 야장 분위기 속에서 오늘 하루 하이라이트 건배하기",
+
+        // 신규 보강 스팟 미션
+        "seochon-park-nosu-museum": "붉은 벽돌 근대 가옥 현관과 푸른 정원이 한 프레임에 담기게 인증샷 찍기",
+        "seochon-boan1942-cafe": "보안1942 서가 앞에서 오늘 마음에 든 책 표지와 커피잔을 함께 담아 찍기",
+        "seongsu-d-museum": "디뮤지엄 로비 전시 타이포그래피 앞에서 오늘의 전시 관람 인증샷 찍기",
+        "seongsu-lcdc": "LCDC 중정 마당과 2층 계단이 함께 보이는 건축 감성 컷 찍기",
+        "seongsu-lowkey-coffee": "따뜻한 우드 카운터 위 라떼 아트 또는 필터 커피 클로즈업 샷 찍기",
+        "seongsu-nanpo": "정갈하게 말린 제철 회 묵은지말이 플레이트 인증샷 남기기",
+        "yeonnam-books-alley": "독립서점 쇼윈도 앞에서 오늘의 기분과 닮은 책 제목 찾아 인증샷 찍기",
+        "mangwon-seoul-battleship-park": "한강 수면 윤슬과 성산대교가 함께 들어오도록 와이드 풍경 샷 찍기",
+        "yeonnam-taylor-coffee": "크림 모카 위 코코아 파우더가 온전할 때 완벽한 클로즈업 샷 찍기",
+        "yeonnam-soyi-yeonnam": "진한 국물의 소고기 쌀국수와 고수·라임 토핑을 담아 이국적 먹방 샷 찍기",
+        "songridangil-atelier-street": "송리단길 감성 쇼윈도나 예쁜 테라스 외관 앞에서 스트리트 인증샷 찍기",
+        "jamsil-seokchon-west-lake": "호수 너머 매직캐슬이 배경에 선명하게 보이도록 동화 감성 인증샷 찍기",
+        "songridangil-gabae-do": "부드러운 티라미수·판나코타 디저트와 커피잔을 차분한 조명 아래 담아 찍기",
+        "songridangil-downtowner": "초록 아보카도가 듬뿍 들어간 수제버거 단면이 보이게 인증샷 찍기",
+        "ikseon-nakwon-arcade": "낙원악기상가 복도에서 빈티지 기타·키보드 진열창 배경으로 뉴트로 샷 찍기",
+        "euljiro-print-alley": "을지로 특유의 레트로 한글 간판과 좁은 계단 입구에서 필름 감성 스냅 찍기",
+        "ikseon-mil-toast": "대나무 찜기 속 갓 나온 스팀 식빵을 결대로 찢기 직전 클로즈업 샷 찍기",
+        "ikseon-changhwadang": "노릇노릇 구워진 모듬 지짐만두 한 접시와 쫄면 꿀조합 샷 찍기"
     ]
 
     static func prompt(for stop: RouteStopItem) -> String {
+        if let serverRecommended = stop.recommendedMission?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !serverRecommended.isEmpty {
+            return serverRecommended
+        }
+        if let firstFromPool = stop.place.missionPrompts?.first, !firstFromPool.isEmpty {
+            return firstFromPool
+        }
         if let specific = placeSpecificMissions[stop.place.id] {
             return specific
         }

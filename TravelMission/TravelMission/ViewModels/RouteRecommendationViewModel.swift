@@ -139,7 +139,8 @@ final class RouteRecommendationViewModel {
             inviteSheetSession = session
         } catch {
             print("[Supabase] 방 생성 실패: \(error.localizedDescription)")
-            roomCreationErrorMessage = error.localizedDescription
+            let mapped = AppErrorMapper.map(error, context: "동행자 방 생성")
+            roomCreationErrorMessage = mapped.message
             haptics.playErrorShake()
         }
     }

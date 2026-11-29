@@ -4,6 +4,7 @@ struct MissionBoardView: View {
     @State private var viewModel: MissionBoardViewModel
     @State private var inviteSheetSession: RoomSession?
     @State private var verificationTarget: MissionVerificationTarget?
+    @State private var showRecapSheet = false
     @State private var appeared = false
 
     private let verificationService: any MissionVerifying
@@ -14,13 +15,15 @@ struct MissionBoardView: View {
     init(
         session: RoomSession,
         roomService: any RoomServicing = CompanionRoomService.shared,
-        verificationService: any MissionVerifying = MissionVerificationAPIService.shared
+        verificationService: any MissionVerifying = MissionVerificationAPIService.shared,
+        mediaStorage: any MissionMediaStoring = LocalMissionMediaStorage.shared
     ) {
         self.verificationService = verificationService
         _viewModel = State(
             initialValue: MissionBoardViewModel(
                 session: session,
-                roomService: roomService
+                roomService: roomService,
+                mediaStorage: mediaStorage
             )
         )
     }
@@ -49,6 +52,22 @@ struct MissionBoardView: View {
                     // 다일 일정일 때 일차 선택 칩
                     if viewModel.availableDays.count > 1 {
                         daySelectorStrip
+                    }
+
+                    // Supabase 일시 오류 등 친화적 안내 & 재시도 배너
+                    if let syncError = viewModel.syncErrorInfo {
+                        FriendlyErrorBannerView(
+                            errorInfo: syncError,
+                            onRetry: {
+                                Task { await viewModel.retryLastFailedAction() }
+                            },
+                            onDismiss: {
+                                withAnimation(boardSpring) {
+                                    viewModel.dismissSyncError()
+                                }
+                            }
+                        )
+                        .transition(.opacity)
                     }
 
                     // 2. 현재 수행할 '다음 미션' 히어로 카드 (완료 시 스프링 전환으로 다음 미션 자동 승격)
@@ -88,6 +107,9 @@ struct MissionBoardView: View {
                                     withAnimation(boardSpring) {
                                         viewModel.selectDay(nextDay)
                                     }
+                                },
+                                onOpenRecap: {
+                                    showRecapSheet = true
                                 }
                             )
                             .transition(
@@ -113,6 +135,15 @@ struct MissionBoardView: View {
 
                     // 4. 전체 미션 타임라인 보드
                     missionTimelineSection
+
+                    // 5. 여행 종료 추억 리캡 슬라이드쇼 진입 배너 카드
+                    TripRecapLaunchCard(
+                        savedPhotoCount: viewModel.savedPhotoCount,
+                        completedMissionCount: viewModel.overallCompletedCount,
+                        onOpenRecap: {
+                            showRecapSheet = true
+                        }
+                    )
                 }
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
@@ -143,7 +174,13 @@ struct MissionBoardView: View {
         .navigationTitle("실시간 미션 보드")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    showRecapSheet = true
+                } label: {
+                    Label("추억 리캡", systemImage: "film.stack")
+                }
+
                 Button {
                     inviteSheetSession = viewModel.currentSessionSnapshot
                 } label: {
@@ -162,9 +199,22 @@ struct MissionBoardView: View {
             MissionVerificationSheet(
                 target: target,
                 verificationService: verificationService,
-                onVerified: { response in
-                    await viewModel.completeMissionAfterVerification(target.mission, response: response)
+                onVerified: { response, photo in
+                    await viewModel.completeMissionAfterVerification(
+                        target.mission,
+                        response: response,
+                        photo: photo
+                    )
                 }
+            )
+        }
+        .sheet(isPresented: $showRecapSheet) {
+            TripRecapSlideshowView(
+                room: viewModel.room,
+                missions: viewModel.missions,
+                verificationComments: viewModel.verificationComments,
+                currentMemberName: viewModel.currentMember.nickname,
+                mediaStorage: viewModel.mediaStorage
             )
         }
         .task {
@@ -588,6 +638,7 @@ private struct DayCompletedCelebrationCard: View {
     let nextUnfinishedDay: Int?
     let celebrationTrigger: Int
     let onSelectNextDay: (Int) -> Void
+    let onOpenRecap: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
@@ -607,25 +658,37 @@ private struct DayCompletedCelebrationCard: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
 
-            if let nextUnfinishedDay {
-                Button {
-                    onSelectNextDay(nextUnfinishedDay)
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("\(nextUnfinishedDay)일차 미션 보드로 이동")
-                            .font(.subheadline.weight(.semibold))
-                        Image(systemName: "arrow.right")
-                            .font(.caption.weight(.bold))
-                            .accessibilityHidden(true)
+            HStack(spacing: 10) {
+                if let nextUnfinishedDay {
+                    Button {
+                        onSelectNextDay(nextUnfinishedDay)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("\(nextUnfinishedDay)일차 이동")
+                                .font(.subheadline.weight(.semibold))
+                            Image(systemName: "arrow.right")
+                                .font(.caption.weight(.bold))
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.green, in: Capsule())
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color.green, in: Capsule())
+                    .buttonStyle(.tactileSelection)
+                }
+
+                Button(action: onOpenRecap) {
+                    Label("추억 리캡 만들기", systemImage: "film.stack")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
                 }
                 .buttonStyle(.tactileSelection)
-                .padding(.top, 4)
             }
+            .padding(.top, 4)
         }
         .padding(22)
         .frame(maxWidth: .infinity)
@@ -637,6 +700,71 @@ private struct DayCompletedCelebrationCard: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(Color.green.opacity(0.28), lineWidth: 1.5)
         }
+    }
+}
+
+// MARK: - 3.5 여행 종료 추억 리캡 슬라이드쇼 진입 카드
+
+private struct TripRecapLaunchCard: View {
+    let savedPhotoCount: Int
+    let completedMissionCount: Int
+    let onOpenRecap: () -> Void
+
+    var body: some View {
+        Button(action: onOpenRecap) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.accentColor, Color.indigo],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 48, height: 48)
+
+                    Image(systemName: "film.stack.fill")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .accessibilityHidden(true)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("여행 종료 · 추억 리캡 슬라이드쇼")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+
+                    Text(
+                        savedPhotoCount > 0
+                            ? "인증 사진 \(savedPhotoCount)장으로 음악·트랜지션 MP4 영상 만들기"
+                            : "완료 미션 \(completedMissionCount)개 · 음악과 함께 리캡 MP4 미리보기"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color(.secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
+            }
+        }
+        .buttonStyle(.tactileSelection)
+        .accessibilityLabel("여행 종료 추억 리캡 슬라이드쇼 열기")
     }
 }
 

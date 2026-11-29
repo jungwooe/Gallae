@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field
 
 PlaceCategory = Literal["attraction", "cafe", "restaurant"]
 MealSlot = Literal["lunch", "dinner", "both"]
+WalkDifficulty = Literal["easy", "moderate", "hill"]
 TransportMode = Literal["car", "publicTransit", "walking"]
 SegmentTravelMode = Literal["none", "walk", "transit", "car"]
 TripDuration = Literal[
@@ -24,6 +25,30 @@ class Place(BaseModel):
         le=30,
         description="주차 접근성(분): 자체 주차장=0, 인근 주차장 도보 분 수, 주차 불가=null",
     )
+    parking_note: str = Field(
+        default="인근 공영주차장 이용",
+        description="주차 접근성 및 진입 제약 상세 안내",
+    )
+    walk_difficulty: WalkDifficulty = Field(
+        default="easy",
+        description="도보 접근 난이도 (easy: 평지, moderate: 완만한 골목, hill: 언덕·계단)",
+    )
+    operating_hours: str = Field(
+        default="10:00-21:00",
+        description="대표 영업시간 (HH:MM-HH:MM)",
+    )
+    closed_days: list[str] = Field(
+        default_factory=list,
+        description="정기 휴무 요일 목록 (예: ['월'])",
+    )
+    break_time: str | None = Field(
+        default=None,
+        description="브레이크 타임 (예: 15:00-17:00)",
+    )
+    is_large_venue: bool = Field(
+        default=False,
+        description="공원·대형 장소 여부 (true면 GPS 허용 반경 250m, false면 150m)",
+    )
     name: str = Field(..., description="장소명")
     category: PlaceCategory = Field(..., description="장소 카테고리 (attraction/cafe/restaurant)")
     meal_slot: MealSlot | None = Field(
@@ -36,6 +61,10 @@ class Place(BaseModel):
     signature: str = Field(..., description="대표 메뉴 또는 핵심 특징")
     description: str = Field(..., description="장소 한 줄 소개")
     tags: list[str] = Field(default_factory=list, description="동행·테마 매칭 태그")
+    mission_prompts: list[str] = Field(
+        default_factory=list,
+        description="장소별 개성 있는 현장 사진 미션 문구 풀",
+    )
 
 
 class CoordinatePoint(BaseModel):
@@ -55,6 +84,10 @@ class RouteStop(BaseModel):
         description="직전 장소에서의 실제 이동 방식 (none/walk/transit/car)",
     )
     slot_label: str = Field(..., description="일정 시간대 역할 라벨 (예: 점심 식사, 카페 휴식)")
+    recommended_mission: str | None = Field(
+        default=None,
+        description="해당 스팟에 추천 배정된 개성 있는 사진 미션 문구",
+    )
 
 
 class DayRoute(BaseModel):
@@ -78,6 +111,15 @@ class RouteRecommendRequest(BaseModel):
     party_size: PartySize = Field(default="duo", description="여행 인원")
     relationship: str = Field(default="coupleDate", description="동행 관계")
     start_time: str = Field(default="10:00", description="일정 시작 시각 (HH:MM)")
+    variation_seed: int | None = Field(
+        default=None,
+        ge=0,
+        description="동선 다양성 시드 (같은 조건에서 다른 시드를 넣으면 새로운 장소·미션 조합 생성)",
+    )
+    exclude_place_ids: list[str] = Field(
+        default_factory=list,
+        description="이번 추천에서 가급적 제외할 장소 ID 목록",
+    )
 
 
 class RouteRecommendResponse(BaseModel):

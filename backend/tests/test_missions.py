@@ -9,14 +9,33 @@ from app.services import mission_verifier
 
 client = TestClient(app)
 
-# 테스트용 1x1 JPEG 최소 바이트(헤더+바디)
-SAMPLE_IMAGE_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
-SAMPLE_IMAGE_B64 = base64.b64encode(SAMPLE_IMAGE_BYTES).decode("ascii")
+# 테스트용 최소 유효 이미지 바이트 (JPEG, PNG, WebP)
+SAMPLE_JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+SAMPLE_JPEG_B64 = base64.b64encode(SAMPLE_JPEG_BYTES).decode("ascii")
+SAMPLE_PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00"
+SAMPLE_PNG_B64 = base64.b64encode(SAMPLE_PNG_BYTES).decode("ascii")
+SAMPLE_WEBP_BYTES = b"RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00\x00\x00\x00\x00"
+SAMPLE_WEBP_B64 = base64.b64encode(SAMPLE_WEBP_BYTES).decode("ascii")
 
 
 @pytest.fixture(autouse=True)
 def clear_soft_lock() -> None:
     mission_verifier.reset_soft_lock_state()
+
+
+def test_haversine_distance_unit_accuracy() -> None:
+    assert mission_verifier.haversine_distance_meters(37.5775, 126.9735, 37.5775, 126.9735) == 0.0
+    # 위도 0.001도 차이는 약 111m
+    dist = mission_verifier.haversine_distance_meters(37.5775, 126.9735, 37.5785, 126.9735)
+    assert 108.0 <= dist <= 114.0
+
+
+def test_allowed_radius_resolution_uses_seed_metadata_and_overrides() -> None:
+    assert mission_verifier.resolve_allowed_radius_meters(place_id="seochon-daelim-museum") == 150
+    assert mission_verifier.resolve_allowed_radius_meters(place_id="seongsu-seoul-forest") == 250
+    assert mission_verifier.resolve_allowed_radius_meters(place_id="seongsu-d-museum") == 250
+    assert mission_verifier.resolve_allowed_radius_meters(place_id="seochon-daelim-museum", is_large_venue=True) == 250
+    assert mission_verifier.resolve_allowed_radius_meters(place_id="seongsu-seoul-forest", is_large_venue=False) == 150
 
 
 def test_gps_gate_rejects_alley_spot_outside_150m(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -41,7 +60,7 @@ def test_gps_gate_rejects_alley_spot_outside_150m(monkeypatch: pytest.MonkeyPatc
             "current_lng": 126.9735,
             "target_lat": 37.5775,
             "target_lng": 126.9735,
-            "image_base64": SAMPLE_IMAGE_B64,
+            "image_base64": SAMPLE_JPEG_B64,
         },
     )
 
@@ -52,7 +71,7 @@ def test_gps_gate_rejects_alley_spot_outside_150m(monkeypatch: pytest.MonkeyPatc
     assert body["allowed_radius_meters"] == 150
     assert body["distance_meters"] > 150
     assert body["verification_stage"] == "gps_failed"
-    assert body["failure_count"] == 0  # GPS 실패는 소프트 락 AI 실패 카운트에 포함되지 않음
+    assert body["failure_count"] == 0
     assert ai_called is False
 
 
@@ -65,7 +84,7 @@ def test_gps_gate_allows_large_park_venue_up_to_250m(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(mission_verifier, "evaluate_photo_with_gemini", fake_judge)
 
-    # 서울숲(37.5444, 127.0376)에서 약 200m 떨어진 위치(위도 +0.0018) -> 250m 이내이므로 통과
+    # 서울숲(37.5444, 127.0376)에서 약 200m 떨어진 위치 -> 250m 이내 통과
     response = client.post(
         "/api/missions/verify",
         json={
@@ -77,7 +96,7 @@ def test_gps_gate_allows_large_park_venue_up_to_250m(monkeypatch: pytest.MonkeyP
             "current_lng": 127.0376,
             "target_lat": 37.5444,
             "target_lng": 127.0376,
-            "image_base64": f"data:image/jpeg;base64,{SAMPLE_IMAGE_B64}",
+            "image_base64": f"data:image/jpeg;base64,{SAMPLE_JPEG_B64}",
         },
     )
 
@@ -116,7 +135,7 @@ def test_soft_lock_auto_passes_on_third_attempt_after_two_ai_failures(
         "current_lng": 126.97215,
         "target_lat": 37.5787,
         "target_lng": 126.9721,
-        "image_base64": SAMPLE_IMAGE_B64,
+        "image_base64": SAMPLE_JPEG_B64,
     }
 
     # 1회차 AI 실패
@@ -150,7 +169,7 @@ def test_soft_lock_auto_passes_on_third_attempt_after_two_ai_failures(
 
 def test_multipart_upload_supported_for_verify_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_judge(image_bytes: bytes, mime_type: str, mission_description: str, place_name: str | None) -> GeminiMissionJudgment:
-        assert image_bytes == SAMPLE_IMAGE_BYTES
+        assert image_bytes == SAMPLE_JPEG_BYTES
         assert mime_type == "image/jpeg"
         return GeminiMissionJudgment(
             passed=True,
@@ -171,7 +190,7 @@ def test_multipart_upload_supported_for_verify_endpoint(monkeypatch: pytest.Monk
             "target_lat": "37.5743",
             "target_lng": "126.9898",
         },
-        files={"image": ("mission.jpg", SAMPLE_IMAGE_BYTES, "image/jpeg")},
+        files={"image": ("mission.jpg", SAMPLE_JPEG_BYTES, "image/jpeg")},
     )
 
     assert response.status_code == 200
@@ -180,3 +199,98 @@ def test_multipart_upload_supported_for_verify_endpoint(monkeypatch: pytest.Monk
     assert body["gps_verified"] is True
     assert body["allowed_radius_meters"] == 150
     assert body["verification_stage"] == "ai_passed"
+
+
+def test_rejects_invalid_image_format_with_friendly_korean_error() -> None:
+    corrupt_b64 = base64.b64encode(b"this-is-plain-text-not-an-image").decode("ascii")
+    response = client.post(
+        "/api/missions/verify",
+        json={
+            "mission_id": "mission-bad-image",
+            "place_id": "seochon-daelim-museum",
+            "mission_description": "전시 공간 앞 인증샷",
+            "current_lat": 37.5775,
+            "current_lng": 126.9735,
+            "target_lat": 37.5775,
+            "target_lng": 126.9735,
+            "image_base64": corrupt_b64,
+        },
+    )
+    assert response.status_code == 400
+    body = response.json()
+    assert "이미지 형식" in body["detail"]
+    assert body["retryable"] is False
+
+
+def test_accepts_png_and_webp_magic_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen_mimes: list[str] = []
+
+    def fake_judge(image_bytes: bytes, mime_type: str, mission_description: str, place_name: str | None) -> GeminiMissionJudgment:
+        seen_mimes.append(mime_type)
+        return GeminiMissionJudgment(passed=True, comment="선명하게 잘 찍혔어요!")
+
+    monkeypatch.setattr(mission_verifier, "evaluate_photo_with_gemini", fake_judge)
+
+    for b64, expected_mime in [(SAMPLE_PNG_B64, "image/png"), (SAMPLE_WEBP_B64, "image/webp")]:
+        resp = client.post(
+            "/api/missions/verify",
+            json={
+                "mission_id": f"mission-{expected_mime}",
+                "place_id": "seochon-daelim-museum",
+                "mission_description": "인증샷 촬영하기",
+                "current_lat": 37.5775,
+                "current_lng": 126.9735,
+                "target_lat": 37.5775,
+                "target_lng": 126.9735,
+                "image_base64": b64,
+                "mime_type": expected_mime,
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["passed"] is True
+
+    assert seen_mimes == ["image/png", "image/webp"]
+
+
+def test_gemini_timeout_returns_retryable_504_korean_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def timeout_judge(*args, **kwargs) -> GeminiMissionJudgment:
+        raise mission_verifier.MissionVerificationError(
+            "AI 사진 판별 응답이 지연되고 있어요. 잠시 후 다시 시도해 주세요.",
+            status_code=504,
+        )
+
+    monkeypatch.setattr(mission_verifier, "evaluate_photo_with_gemini", timeout_judge)
+
+    resp = client.post(
+        "/api/missions/verify",
+        json={
+            "mission_id": "mission-timeout",
+            "place_id": "seochon-daelim-museum",
+            "mission_description": "전시 공간 앞 인증샷",
+            "current_lat": 37.5775,
+            "current_lng": 126.9735,
+            "target_lat": 37.5775,
+            "target_lng": 126.9735,
+            "image_base64": SAMPLE_JPEG_B64,
+        },
+    )
+    assert resp.status_code == 504
+    body = resp.json()
+    assert body["retryable"] is True
+    assert "지연" in body["detail"]
+
+
+def test_mission_pool_endpoint_covers_all_five_pilot_regions() -> None:
+    resp = client.get("/api/missions/pool")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["count"] >= 60
+    assert body["total_missions"] >= 120
+    regions_seen = {item["region_slug"] for item in body["items"]}
+    assert regions_seen == {
+        "seochon-buamdong",
+        "seongsu-seoulforest",
+        "yeonnam-mangwon",
+        "jamsil-songridangil",
+        "ikseon-euljiro",
+    }

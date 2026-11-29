@@ -7,7 +7,7 @@ import UIKit
 struct MissionVerificationSheet: View {
     let target: MissionVerificationTarget
     let verificationService: any MissionVerifying
-    let onVerified: (MissionVerifyResponse) async -> Void
+    let onVerified: (MissionVerifyResponse, PreparedMissionPhoto?) async -> Void
 
     @State private var locationManager = LocationVerificationManager()
     @State private var selectedPhotoItem: PhotosPickerItem?
@@ -15,7 +15,7 @@ struct MissionVerificationSheet: View {
     @State private var isProcessingPhoto = false
     @State private var isVerifying = false
     @State private var verificationResult: MissionVerifyResponse?
-    @State private var errorMessage: String?
+    @State private var errorInfo: UserFriendlyErrorInfo?
     @State private var showCameraPicker = false
     @State private var showCameraUnavailableAlert = false
     @State private var failureShakeOffset: CGFloat = 0
@@ -31,7 +31,7 @@ struct MissionVerificationSheet: View {
     init(
         target: MissionVerificationTarget,
         verificationService: any MissionVerifying = MissionVerificationAPIService.shared,
-        onVerified: @escaping (MissionVerifyResponse) async -> Void
+        onVerified: @escaping (MissionVerifyResponse, PreparedMissionPhoto?) async -> Void
     ) {
         self.target = target
         self.verificationService = verificationService
@@ -105,7 +105,7 @@ struct MissionVerificationSheet: View {
                                     withAnimation(uiPopSpring) {
                                         preparedPhoto = nil
                                         selectedPhotoItem = nil
-                                        errorMessage = nil
+                                        errorInfo = nil
                                     }
                                 }
                             )
@@ -113,7 +113,7 @@ struct MissionVerificationSheet: View {
                             .offset(y: appeared ? 0 : 12)
                             .animation(staggerAnimation(index: 2), value: appeared)
 
-                            // AI 실패 / 오류 피드백 카드 (스프링 좌우 쉐이크 + 소프트 락 안내)
+                            // AI 실패 / 오류 피드백 카드 (스프링 좌우 쉐이크 + 소프트 락 안내 + 재시도)
                             if let result = verificationResult, !result.passed {
                                 VerificationFeedbackCard(result: result)
                                     .offset(x: failureShakeOffset)
@@ -122,10 +122,20 @@ struct MissionVerificationSheet: View {
                                             ? .opacity
                                             : .move(edge: .top).combined(with: .opacity)
                                     )
-                            } else if let errorMessage {
-                                InlineErrorBanner(message: errorMessage)
-                                    .offset(x: failureShakeOffset)
-                                    .transition(.opacity)
+                            } else if let errorInfo {
+                                FriendlyErrorBannerView(
+                                    errorInfo: errorInfo,
+                                    onRetry: preparedPhoto != nil && locationManager.gpsState.isVerified ? {
+                                        Task { await submitVerification() }
+                                    } : nil,
+                                    onDismiss: {
+                                        withAnimation(uiPopSpring) {
+                                            self.errorInfo = nil
+                                        }
+                                    }
+                                )
+                                .offset(x: failureShakeOffset)
+                                .transition(.opacity)
                             }
 
                             // AI 미션 인증 제출 CTA 버튼
@@ -258,12 +268,17 @@ struct MissionVerificationSheet: View {
 
     private func processPickedPhotoItem(_ item: PhotosPickerItem) async {
         isProcessingPhoto = true
-        errorMessage = nil
+        errorInfo = nil
         defer { isProcessingPhoto = false }
 
         do {
             guard let rawData = try await item.loadTransferable(type: Data.self) else {
-                errorMessage = "선택한 사진을 불러오지 못했어요. 다른 사진을 선택해 주세요."
+                errorInfo = UserFriendlyErrorInfo(
+                    title: "사진을 불러오지 못했어요",
+                    message: "선택한 사진이 손상되었거나 지원하지 않는 형식이에요. 다른 사진을 선택해 주세요.",
+                    isRetryable: false
+                )
+                triggerErrorShake()
                 return
             }
             let prepared = try await MissionImageProcessor.shared.prepareForUpload(data: rawData)
@@ -272,14 +287,14 @@ struct MissionVerificationSheet: View {
             }
             haptics.playSelectionTick()
         } catch {
-            errorMessage = error.localizedDescription
+            errorInfo = AppErrorMapper.map(error, context: "사진 불러오기")
             triggerErrorShake()
         }
     }
 
     private func processCapturedImage(_ image: UIImage) async {
         isProcessingPhoto = true
-        errorMessage = nil
+        errorInfo = nil
         defer { isProcessingPhoto = false }
 
         do {
@@ -289,7 +304,7 @@ struct MissionVerificationSheet: View {
             }
             haptics.playSelectionTick()
         } catch {
-            errorMessage = error.localizedDescription
+            errorInfo = AppErrorMapper.map(error, context: "촬영 사진 처리")
             triggerErrorShake()
         }
     }
@@ -301,7 +316,7 @@ struct MissionVerificationSheet: View {
         else { return }
 
         isVerifying = true
-        errorMessage = nil
+        errorInfo = nil
         defer { isVerifying = false }
 
         let payload = MissionVerifyRequestPayload(
@@ -333,12 +348,12 @@ struct MissionVerificationSheet: View {
                 } else {
                     haptics.playMissionCelebration()
                 }
-                await onVerified(response)
+                await onVerified(response, photo)
             } else {
                 triggerErrorShake()
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorInfo = AppErrorMapper.map(error, context: "AI 사진 미션 인증")
             triggerErrorShake()
         }
     }
@@ -846,31 +861,6 @@ private struct VerificationFeedbackCard: View {
     }
 }
 
-private struct InlineErrorBanner: View {
-    let message: String
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.subheadline)
-                .foregroundStyle(.red)
-                .accessibilityHidden(true)
-
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 0)
-        }
-        .padding(13)
-        .background(
-            Color.red.opacity(0.09),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-    }
-}
-
 // MARK: - 5. 인증 통과 축하 카드 (스프링 팝 + AI 한 줄 코멘트)
 
 private struct VerificationPassedCard: View {
@@ -986,7 +976,7 @@ private struct VerificationPassedCard: View {
     MissionVerificationSheet(
         target: MissionVerificationTarget(mission: mission, stopDetail: stop),
         verificationService: PreviewMissionVerificationService(shouldPass: true),
-        onVerified: { _ in }
+        onVerified: { _, _ in }
     )
 }
 
@@ -997,7 +987,7 @@ private struct VerificationPassedCard: View {
     MissionVerificationSheet(
         target: MissionVerificationTarget(mission: mission, stopDetail: stop),
         verificationService: PreviewMissionVerificationService(shouldPass: true),
-        onVerified: { _ in }
+        onVerified: { _, _ in }
     )
     .preferredColorScheme(.dark)
 }

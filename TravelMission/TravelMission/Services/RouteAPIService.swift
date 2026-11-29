@@ -34,10 +34,15 @@ struct RouteAPIService: RoutePlanning {
     private let session: URLSession
 
     init(
-        baseURLString: String = "http://127.0.0.1:8000",
+        baseURLString: String? = nil,
         session: URLSession = .shared
     ) {
-        self.baseURLString = baseURLString
+        let envBase = ProcessInfo.processInfo.environment["API_BASE_URL"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = baseURLString
+            ?? (envBase?.isEmpty == false ? envBase : nil)
+            ?? "http://127.0.0.1:8000"
+        self.baseURLString = resolved.hasSuffix("/") ? String(resolved.dropLast()) : resolved
         self.session = session
     }
 

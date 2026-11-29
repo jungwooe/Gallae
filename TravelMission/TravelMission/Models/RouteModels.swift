@@ -66,6 +66,12 @@ nonisolated struct RoutePlace: Identifiable, Codable, Hashable, Sendable {
     let regionSlug: String
     let cluster: String
     let parkingWalkMin: Int?
+    let parkingNote: String?
+    let walkDifficulty: String?
+    let operatingHours: String?
+    let closedDays: [String]?
+    let breakTime: String?
+    let isLargeVenue: Bool?
     let name: String
     let category: PlaceCategory
     let mealSlot: String?
@@ -75,12 +81,63 @@ nonisolated struct RoutePlace: Identifiable, Codable, Hashable, Sendable {
     let signature: String
     let description: String
     let tags: [String]
+    let missionPrompts: [String]?
+
+    init(
+        id: String,
+        regionSlug: String,
+        cluster: String,
+        parkingWalkMin: Int?,
+        parkingNote: String? = nil,
+        walkDifficulty: String? = nil,
+        operatingHours: String? = nil,
+        closedDays: [String]? = nil,
+        breakTime: String? = nil,
+        isLargeVenue: Bool? = nil,
+        name: String,
+        category: PlaceCategory,
+        mealSlot: String?,
+        lat: Double,
+        lng: Double,
+        stayMinutes: Int,
+        signature: String,
+        description: String,
+        tags: [String],
+        missionPrompts: [String]? = nil
+    ) {
+        self.id = id
+        self.regionSlug = regionSlug
+        self.cluster = cluster
+        self.parkingWalkMin = parkingWalkMin
+        self.parkingNote = parkingNote
+        self.walkDifficulty = walkDifficulty
+        self.operatingHours = operatingHours
+        self.closedDays = closedDays
+        self.breakTime = breakTime
+        self.isLargeVenue = isLargeVenue
+        self.name = name
+        self.category = category
+        self.mealSlot = mealSlot
+        self.lat = lat
+        self.lng = lng
+        self.stayMinutes = stayMinutes
+        self.signature = signature
+        self.description = description
+        self.tags = tags
+        self.missionPrompts = missionPrompts
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
         case regionSlug = "region_slug"
         case cluster
         case parkingWalkMin = "parking_walk_min"
+        case parkingNote = "parking_note"
+        case walkDifficulty = "walk_difficulty"
+        case operatingHours = "operating_hours"
+        case closedDays = "closed_days"
+        case breakTime = "break_time"
+        case isLargeVenue = "is_large_venue"
         case name
         case category
         case mealSlot = "meal_slot"
@@ -90,6 +147,7 @@ nonisolated struct RoutePlace: Identifiable, Codable, Hashable, Sendable {
         case signature
         case description
         case tags
+        case missionPrompts = "mission_prompts"
     }
 
     var coordinate: CLLocationCoordinate2D {
@@ -178,6 +236,29 @@ nonisolated struct RouteStopItem: Identifiable, Codable, Hashable, Sendable {
     let distanceKmFromPrev: Double
     let travelModeFromPrev: SegmentTravelMode
     let slotLabel: String
+    let recommendedMission: String?
+
+    init(
+        order: Int,
+        place: RoutePlace,
+        arrivalTime: String,
+        departureTime: String,
+        travelMinutesFromPrev: Int,
+        distanceKmFromPrev: Double,
+        travelModeFromPrev: SegmentTravelMode,
+        slotLabel: String,
+        recommendedMission: String? = nil
+    ) {
+        self.order = order
+        self.place = place
+        self.arrivalTime = arrivalTime
+        self.departureTime = departureTime
+        self.travelMinutesFromPrev = travelMinutesFromPrev
+        self.distanceKmFromPrev = distanceKmFromPrev
+        self.travelModeFromPrev = travelModeFromPrev
+        self.slotLabel = slotLabel
+        self.recommendedMission = recommendedMission
+    }
 
     var id: String { "\(order)-\(place.id)" }
 
@@ -190,6 +271,7 @@ nonisolated struct RouteStopItem: Identifiable, Codable, Hashable, Sendable {
         case distanceKmFromPrev = "distance_km_from_prev"
         case travelModeFromPrev = "travel_mode_from_prev"
         case slotLabel = "slot_label"
+        case recommendedMission = "recommended_mission"
     }
 }
 

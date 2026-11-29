@@ -30,6 +30,9 @@ enum CompanionRoomError: LocalizedError, Sendable {
     case roomNotFound(code: String)
     case emptyNickname
     case invalidRequest
+    case networkUnavailable
+    case timedOut
+    case temporarySupabaseOutage
     case serverError(statusCode: Int, message: String)
 
     var errorDescription: String? {
@@ -42,8 +45,16 @@ enum CompanionRoomError: LocalizedError, Sendable {
             "동행자 보드에 표시될 닉네임을 입력해 주세요."
         case .invalidRequest:
             "방 연동 요청 URL을 생성할 수 없습니다."
+        case .networkUnavailable:
+            "인터넷 연결이 불안정해 동행자 방과 통신하지 못했어요. 네트워크를 확인하고 다시 시도해 주세요."
+        case .timedOut:
+            "실시간 동기화 서버 응답이 지연되고 있어요. 잠시 후 다시 시도해 주세요."
+        case .temporarySupabaseOutage:
+            "실시간 서버(Supabase)에 일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
         case .serverError(let statusCode, let message):
-            "Supabase 응답 오류 (HTTP \(statusCode)): \(message)"
+            statusCode >= 500
+                ? "실시간 서버에 일시적인 지연이 발생했어요 (HTTP \(statusCode)). 잠시 후 다시 시도해 주세요."
+                : "동행자 방 동기화 오류 (HTTP \(statusCode)): \(message)"
         }
     }
 }
@@ -234,14 +245,17 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch let urlError as URLError where urlError.code == .timedOut {
+            print("[Supabase] 타임아웃 (\(method) \(urlText)): \(urlError.localizedDescription)")
+            throw CompanionRoomError.timedOut
         } catch {
             print("[Supabase] 네트워크 오류 (\(method) \(urlText)): \(error.localizedDescription)")
-            throw error
+            throw CompanionRoomError.networkUnavailable
         }
 
         guard let http = response as? HTTPURLResponse else {
             print("[Supabase] 응답 오류 (\(method) \(urlText)): HTTPURLResponse 변환 실패")
-            throw CompanionRoomError.serverError(statusCode: -1, message: "응답 형식이 올바르지 않습니다.")
+            throw CompanionRoomError.temporarySupabaseOutage
         }
 
         let bodyText = String(data: data, encoding: .utf8) ?? "(UTF-8 디코딩 불가, \(data.count) bytes)"
@@ -249,6 +263,9 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
 
         guard (200...299).contains(http.statusCode) else {
             print("[Supabase] 원본 에러 본문 (HTTP \(http.statusCode)): \(bodyText)")
+            if http.statusCode >= 500 || http.statusCode == 429 {
+                throw CompanionRoomError.temporarySupabaseOutage
+            }
             throw CompanionRoomError.serverError(statusCode: http.statusCode, message: bodyText)
         }
 

@@ -139,7 +139,12 @@ struct RouteRecommendationView: View {
             )
         }
         .alert("동행자 방 생성 실패", item: $viewModel.roomCreationErrorMessage) { _ in
-            Button("확인", role: .cancel) {}
+            Button("다시 시도") {
+                Task {
+                    await viewModel.startTripAndCreateRoom(hostNickname: savedNickname)
+                }
+            }
+            Button("닫기", role: .cancel) {}
         } message: { errorMessage in
             Text(errorMessage)
         }
