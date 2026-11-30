@@ -124,6 +124,44 @@ actor LocalMissionMediaStorage: MissionMediaStoring {
         return destination
     }
 
+    /// 주어진 `roomId`와 `storageKey`에 해당하는 Application Support 기준 상대 경로를 반환합니다.
+    /// (iOS 샌드박스 컨테이너 경로가 재설치·업데이트 시 바뀌어도 복원 가능)
+    nonisolated static func relativePath(roomId: UUID, fileName: String) -> String {
+        "TravelMissionMedia/\(roomId.uuidString.lowercased())/\(fileName)"
+    }
+
+    /// 로컬 파일 URL이 Application Support 하위 경로라면 상대 경로 문자열로 변환합니다.
+    nonisolated static func relativePath(fromLocalURL url: URL) -> String? {
+        guard url.isFileURL,
+              let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let basePath = appSupport.standardizedFileURL.path
+        let targetPath = url.standardizedFileURL.path
+        guard targetPath.hasPrefix(basePath) else { return nil }
+        let suffix = String(targetPath.dropFirst(basePath.count))
+        let trimmed = suffix.hasPrefix("/") ? String(suffix.dropFirst()) : suffix
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Application Support 기준 상대 경로를 현재 샌드박스의 실제 로컬 파일 URL로 복원합니다.
+    nonisolated static func resolveLocalURL(relativePath: String) -> URL? {
+        guard !relativePath.isEmpty,
+              let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return appSupport.appendingPathComponent(relativePath)
+    }
+
+    /// 특정 방의 로컬 미디어 디렉터리 전체를 안전하게 정리합니다 (아카이브 삭제 시 사용).
+    func deleteRoomMedia(roomId: UUID) async {
+        guard let roomDir = try? roomDirectoryURL(roomId: roomId),
+              FileManager.default.fileExists(atPath: roomDir.path) else {
+            return
+        }
+        try? FileManager.default.removeItem(at: roomDir)
+    }
+
     // MARK: - Private File Helpers
 
     private func roomDirectoryURL(roomId: UUID) throws -> URL {

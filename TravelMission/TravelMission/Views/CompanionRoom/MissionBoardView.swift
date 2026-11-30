@@ -252,6 +252,7 @@ struct MissionBoardView: View {
         .sheet(isPresented: $showRecapSheet) {
             TripRecapSlideshowView(
                 room: viewModel.room,
+                members: viewModel.members,
                 missions: viewModel.missions,
                 verificationComments: viewModel.verificationComments,
                 currentMemberName: viewModel.currentMember.nickname,

@@ -1,4 +1,5 @@
 import PhotosUI
+import SwiftData
 import SwiftUI
 import UIKit
 
@@ -6,6 +7,7 @@ import UIKit
 
 struct TripRecapSlideshowView: View {
     let room: TravelRoom
+    let members: [RoomMember]
     let missions: [RoomMission]
     let verificationComments: [UUID: String]
     let currentMemberName: String
@@ -25,6 +27,8 @@ struct TripRecapSlideshowView: View {
     @State private var exportProgress: Double = 0
     @State private var exportedVideoURL: URL?
     @State private var savedToPhotosSuccess = false
+    @State private var archivedToJournal = false
+    @State private var isFinishingTrip = false
     @State private var errorInfo: UserFriendlyErrorInfo?
     @State private var selectedPickerItems: [PhotosPickerItem] = []
     @State private var isImportingPhotos = false
@@ -34,6 +38,7 @@ struct TripRecapSlideshowView: View {
     @Namespace private var transitionNS
     @Namespace private var musicNS
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let haptics = HapticsManager.shared
@@ -41,6 +46,7 @@ struct TripRecapSlideshowView: View {
 
     init(
         room: TravelRoom,
+        members: [RoomMember] = [],
         missions: [RoomMission],
         verificationComments: [UUID: String],
         currentMemberName: String,
@@ -48,6 +54,7 @@ struct TripRecapSlideshowView: View {
         onTripFinished: (() -> Void)? = nil
     ) {
         self.room = room
+        self.members = members
         self.missions = missions
         self.verificationComments = verificationComments
         self.currentMemberName = currentMemberName
@@ -540,9 +547,13 @@ struct TripRecapSlideshowView: View {
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(.green)
 
-                            Text("동행자와 바로 공유하거나 앨범에서 감상해 보세요.")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            Text(
+                                archivedToJournal
+                                    ? "내 여행 기록함에도 자동 저장되었어요. 언제든 다시 꺼내 볼 수 있어요."
+                                    : "동행자와 바로 공유하거나 앨범에서 감상해 보세요."
+                            )
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                         }
                     }
 
@@ -560,19 +571,27 @@ struct TripRecapSlideshowView: View {
                     .buttonStyle(.tactileSelection)
 
                     Button {
-                        finishTripAndReturnHome()
+                        Task { await finishTripAndReturnHome() }
                     } label: {
-                        Label("여행 마무리하고 홈으로", systemImage: "checkmark.seal.fill")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(
-                                Color.green,
-                                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            )
+                        HStack(spacing: 6) {
+                            if isFinishingTrip {
+                                ProgressView()
+                                    .tint(.white)
+                                    .controlSize(.small)
+                            }
+                            Label("여행 마무리하고 홈으로", systemImage: "checkmark.seal.fill")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(
+                            Color.green,
+                            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        )
                     }
                     .buttonStyle(.tactileSelection)
+                    .disabled(isFinishingTrip)
                 }
                 .padding(12)
                 .background(
@@ -608,19 +627,26 @@ struct TripRecapSlideshowView: View {
                 )
             }
             .buttonStyle(.tactileSelection)
-            .disabled(slides.isEmpty || isExporting)
+            .disabled(slides.isEmpty || isExporting || isFinishingTrip)
 
             if !savedToPhotosSuccess {
                 Button {
-                    finishTripAndReturnHome()
+                    Task { await finishTripAndReturnHome() }
                 } label: {
-                    Text("영상 저장 없이 여행 종료하기")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                    HStack(spacing: 6) {
+                        if isFinishingTrip {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(isFinishingTrip ? "여행 기록함에 저장 중..." : "영상 저장 없이 여행 종료하기")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
                 }
                 .buttonStyle(.plain)
+                .disabled(isExporting || isFinishingTrip)
             }
         }
         .padding(16)
@@ -857,6 +883,11 @@ struct TripRecapSlideshowView: View {
             let archivedURL = (try? await mediaStorage.uploadRecapVideo(localFileURL: videoURL, roomId: room.id)) ?? videoURL
             exportedVideoURL = archivedURL
 
+            // SwiftData '내 여행 기록함'에 자동 아카이브 (MP4 경로·코스·사진 경로·동행자 저장)
+            if (try? await archiveCurrentTrip(recapVideoURL: archivedURL)) != nil {
+                archivedToJournal = true
+            }
+
             // iOS 사진 앨범에 저장
             try await RecapVideoExporter.shared.saveVideoToPhotoLibrary(fileURL: videoURL)
 
@@ -874,12 +905,51 @@ struct TripRecapSlideshowView: View {
         }
     }
 
-    private func finishTripAndReturnHome() {
+    private func finishTripAndReturnHome() async {
+        guard !isFinishingTrip else { return }
+        isFinishingTrip = true
+        defer { isFinishingTrip = false }
+
+        // 아직 기록함에 저장되지 않았거나 최신 리캡 상태를 반영하기 위해 자동 아카이브(Upsert)
+        _ = try? await archiveCurrentTrip(recapVideoURL: exportedVideoURL)
+        archivedToJournal = true
+
         haptics.playSuccessConfirm()
         audioPlayer.stop()
         ActiveRoomStore.shared.clear()
         dismiss()
         onTripFinished?()
+    }
+
+    @discardableResult
+    private func archiveCurrentTrip(recapVideoURL: URL?) async throws -> ArchivedTrip {
+        let resolvedMembers: [RoomMember]
+        if !members.isEmpty {
+            resolvedMembers = members
+        } else {
+            resolvedMembers = [
+                RoomMember(
+                    id: UUID(),
+                    roomId: room.id,
+                    nickname: currentMemberName,
+                    isHost: true,
+                    joinedAt: room.createdAt
+                )
+            ]
+        }
+
+        return try await TripArchiveService.archiveCompletedTrip(
+            room: room,
+            members: resolvedMembers,
+            missions: missions,
+            slides: slides,
+            verificationComments: verificationComments,
+            recapVideoURL: recapVideoURL,
+            transition: recapVideoURL != nil ? selectedTransition : nil,
+            musicTrack: recapVideoURL != nil ? selectedMusic : nil,
+            mediaStorage: mediaStorage,
+            modelContext: modelContext
+        )
     }
 
     // MARK: - Springs
@@ -1114,9 +1184,11 @@ private struct RecapHeroCanvas: View {
     let sample = PreviewRoomService.sampleSession()
     TripRecapSlideshowView(
         room: sample.room,
+        members: sample.members,
         missions: sample.missions,
         verificationComments: [:],
         currentMemberName: sample.currentMember.nickname,
         mediaStorage: LocalMissionMediaStorage.shared
     )
+    .modelContainer(for: [ArchivedTrip.self, ArchivedMissionRecord.self], inMemory: true)
 }
