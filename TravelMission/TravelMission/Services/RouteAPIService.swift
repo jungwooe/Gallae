@@ -2,12 +2,37 @@ import Foundation
 
 protocol RoutePlanning: Sendable {
     func recommendRoute(for configuration: TravelSetupConfiguration) async throws -> RoutePlan
+    func recommendRoute(
+        for configuration: TravelSetupConfiguration,
+        excludePlaceIDs: [String]
+    ) async throws -> RoutePlan
     func swapPlace(
         in day: DayRoute,
         routeMeta: RoutePlan,
         targetIndex: Int,
         excludedPlaceIDs: [String]
     ) async throws -> RouteSwapResult
+}
+
+extension RoutePlanning {
+    func recommendRoute(for configuration: TravelSetupConfiguration) async throws -> RoutePlan {
+        try await recommendRoute(for: configuration, excludePlaceIDs: [])
+    }
+}
+
+/// 매 코스 추천 호출 시 직전 값과 겹치지 않는 랜덤 `variation_seed` 정수를 생성합니다.
+private actor VariationSeedGenerator {
+    static let shared = VariationSeedGenerator()
+    private var lastSeed: Int?
+
+    func nextSeed() -> Int {
+        var candidate = Int.random(in: 1...999_999)
+        if let lastSeed, candidate == lastSeed {
+            candidate = (candidate % 999_999) + 1
+        }
+        lastSeed = candidate
+        return candidate
+    }
 }
 
 enum RouteAPIError: LocalizedError, Sendable {
@@ -46,18 +71,24 @@ struct RouteAPIService: RoutePlanning {
         self.session = session
     }
 
-    func recommendRoute(for configuration: TravelSetupConfiguration) async throws -> RoutePlan {
+    func recommendRoute(
+        for configuration: TravelSetupConfiguration,
+        excludePlaceIDs: [String] = []
+    ) async throws -> RoutePlan {
         guard let url = URL(string: "\(baseURLString)/api/routes/recommend") else {
             throw RouteAPIError.invalidURL
         }
 
+        let variationSeed = await VariationSeedGenerator.shared.nextSeed()
         let payload = RecommendPayload(
             regionSlug: configuration.region.slug,
             transport: configuration.transport.rawValue,
             duration: configuration.duration.rawValue,
             partySize: configuration.partySize.rawValue,
             relationship: configuration.relationship.rawValue,
-            startTime: "10:00"
+            startTime: "10:00",
+            variationSeed: variationSeed,
+            excludePlaceIds: excludePlaceIDs
         )
 
         var request = URLRequest(url: url)
@@ -76,7 +107,7 @@ struct RouteAPIService: RoutePlanning {
             }
             return try JSONDecoder().decode(RoutePlan.self, from: data)
         } catch {
-            return LocalRouteFallbackPlanner.recommend(for: configuration)
+            return LocalRouteFallbackPlanner.recommend(for: configuration, variationSeed: variationSeed)
         }
     }
 
@@ -136,6 +167,8 @@ private nonisolated struct RecommendPayload: Encodable, Sendable {
     let partySize: String
     let relationship: String
     let startTime: String
+    let variationSeed: Int
+    let excludePlaceIds: [String]
 
     enum CodingKeys: String, CodingKey {
         case regionSlug = "region_slug"
@@ -144,6 +177,8 @@ private nonisolated struct RecommendPayload: Encodable, Sendable {
         case partySize = "party_size"
         case relationship
         case startTime = "start_time"
+        case variationSeed = "variation_seed"
+        case excludePlaceIds = "exclude_place_ids"
     }
 }
 
@@ -176,8 +211,12 @@ private nonisolated struct SwapPayload: Encodable, Sendable {
 // MARK: - Xcode Preview & 오프라인 로컬 폴백 플래너 (동일 이동수단 제약 준수)
 
 struct PreviewRouteAPIService: RoutePlanning {
-    func recommendRoute(for configuration: TravelSetupConfiguration) async throws -> RoutePlan {
-        LocalRouteFallbackPlanner.recommend(for: configuration)
+    func recommendRoute(
+        for configuration: TravelSetupConfiguration,
+        excludePlaceIDs: [String] = []
+    ) async throws -> RoutePlan {
+        let variationSeed = await VariationSeedGenerator.shared.nextSeed()
+        return LocalRouteFallbackPlanner.recommend(for: configuration, variationSeed: variationSeed)
     }
 
     func swapPlace(
@@ -229,7 +268,10 @@ enum LocalRouteFallbackPlanner {
         return recommend(for: config)
     }
 
-    static func recommend(for config: TravelSetupConfiguration) -> RoutePlan {
+    static func recommend(
+        for config: TravelSetupConfiguration,
+        variationSeed: Int? = nil
+    ) -> RoutePlan {
         let dayCount = config.duration.daysCount
         let startIdx = regionOrder.firstIndex(of: config.region.slug) ?? 0
         let rotated = Array(regionOrder[startIdx...]) + Array(regionOrder[..<startIdx])
@@ -237,10 +279,12 @@ enum LocalRouteFallbackPlanner {
         var days: [DayRoute] = []
         for idx in 0..<dayCount {
             let slug = rotated[idx % rotated.count]
+            let daySeed = variationSeed.map { $0 + idx * 13 }
             let orderedPlaces = selectOrderedPlaces(
                 regionSlug: slug,
                 transport: config.transport,
-                relationship: config.relationship.rawValue
+                relationship: config.relationship.rawValue,
+                variationSeed: daySeed
             )
             days.append(
                 buildDayRoute(
@@ -394,7 +438,8 @@ enum LocalRouteFallbackPlanner {
     private static func selectOrderedPlaces(
         regionSlug: String,
         transport: TransportMode,
-        relationship: String
+        relationship: String,
+        variationSeed: Int? = nil
     ) -> [RoutePlace] {
         let rawPool = RoutePlace.seoulSeedPlacesByRegion[regionSlug]
             ?? RoutePlace.seoulSeedPlacesByRegion["seochon-buamdong"]!
@@ -405,21 +450,28 @@ enum LocalRouteFallbackPlanner {
         let attractions = pool.filter { $0.category == .attraction }.sorted { score($0) > score($1) }
         let lunchRests = pool.filter { $0.category == .restaurant && ($0.mealSlot == "lunch" || $0.mealSlot == "both") }
 
-        var anchor: (RoutePlace, RoutePlace)?
-        outer: for a in attractions {
+        var validAnchors: [(RoutePlace, RoutePlace)] = []
+        for a in attractions {
             for r in lunchRests where isValidFirstPair(a, r) {
-                anchor = (a, r)
-                break outer
+                validAnchors.append((a, r))
             }
         }
-        if anchor == nil {
-            outer2: for a in pool {
+        if validAnchors.isEmpty {
+            for a in pool {
                 for b in pool where isValidFirstPair(a, b) {
-                    anchor = (a, b)
-                    break outer2
+                    validAnchors.append((a, b))
                 }
             }
         }
+
+        let anchor: (RoutePlace, RoutePlace)?
+        if !validAnchors.isEmpty {
+            let anchorIdx = variationSeed.map { abs($0) % validAnchors.count } ?? 0
+            anchor = validAnchors[anchorIdx]
+        } else {
+            anchor = nil
+        }
+
         guard let (first, second) = anchor ?? (pool.count >= 2 ? (pool[0], pool[1]) : nil) else {
             return pool
         }
@@ -429,7 +481,7 @@ enum LocalRouteFallbackPlanner {
         var transitHops = 0
 
         let targetCategories: [PlaceCategory] = [.cafe, .attraction, .attraction, .restaurant]
-        for category in targetCategories {
+        for (stepIdx, category) in targetCategories.enumerated() {
             guard ordered.count < 6 else { break }
             let curr = ordered.last!
             let candidates = pool.filter { cand in
@@ -442,13 +494,18 @@ enum LocalRouteFallbackPlanner {
                 }
                 return true
             }
-            if let next = candidates.min(by: { distanceKm(from: curr, to: $0) < distanceKm(from: curr, to: $1) }) {
-                if transport == .publicTransit && segmentInfo(from: curr, to: next, transport: .publicTransit, legIndex: ordered.count).mode == .transit {
-                    transitHops += 1
-                }
-                ordered.append(next)
-                usedIDs.insert(next.id)
+            .sorted { distanceKm(from: curr, to: $0) < distanceKm(from: curr, to: $1) }
+
+            guard !candidates.isEmpty else { continue }
+            let topWindow = min(candidates.count, 2)
+            let pickIdx = variationSeed.map { abs($0 + stepIdx) % topWindow } ?? 0
+            let next = candidates[pickIdx]
+
+            if transport == .publicTransit && segmentInfo(from: curr, to: next, transport: .publicTransit, legIndex: ordered.count).mode == .transit {
+                transitHops += 1
             }
+            ordered.append(next)
+            usedIDs.insert(next.id)
         }
 
         return ordered

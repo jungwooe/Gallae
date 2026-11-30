@@ -10,6 +10,7 @@ struct TripRecapSlideshowView: View {
     let verificationComments: [UUID: String]
     let currentMemberName: String
     let mediaStorage: any MissionMediaStoring
+    let onTripFinished: (() -> Void)?
 
     @State private var slides: [RecapSlideItem] = []
     @State private var isLoadingSlides = true
@@ -43,13 +44,15 @@ struct TripRecapSlideshowView: View {
         missions: [RoomMission],
         verificationComments: [UUID: String],
         currentMemberName: String,
-        mediaStorage: any MissionMediaStoring = LocalMissionMediaStorage.shared
+        mediaStorage: any MissionMediaStoring = LocalMissionMediaStorage.shared,
+        onTripFinished: (() -> Void)? = nil
     ) {
         self.room = room
         self.missions = missions
         self.verificationComments = verificationComments
         self.currentMemberName = currentMemberName
         self.mediaStorage = mediaStorage
+        self.onTripFinished = onTripFinished
     }
 
     var body: some View {
@@ -555,6 +558,21 @@ struct TripRecapSlideshowView: View {
                             )
                     }
                     .buttonStyle(.tactileSelection)
+
+                    Button {
+                        finishTripAndReturnHome()
+                    } label: {
+                        Label("여행 마무리하고 홈으로", systemImage: "checkmark.seal.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(
+                                Color.green,
+                                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            )
+                    }
+                    .buttonStyle(.tactileSelection)
                 }
                 .padding(12)
                 .background(
@@ -591,6 +609,19 @@ struct TripRecapSlideshowView: View {
             }
             .buttonStyle(.tactileSelection)
             .disabled(slides.isEmpty || isExporting)
+
+            if !savedToPhotosSuccess {
+                Button {
+                    finishTripAndReturnHome()
+                } label: {
+                    Text("영상 저장 없이 여행 종료하기")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(16)
         .background(
@@ -829,6 +860,9 @@ struct TripRecapSlideshowView: View {
             // iOS 사진 앨범에 저장
             try await RecapVideoExporter.shared.saveVideoToPhotoLibrary(fileURL: videoURL)
 
+            // 리캡 완료 시 진행 중인 여행 방 상태 자동 초기화
+            ActiveRoomStore.shared.clear()
+
             withAnimation(uiPopSpring) {
                 savedToPhotosSuccess = true
                 celebrationTrigger += 1
@@ -838,6 +872,14 @@ struct TripRecapSlideshowView: View {
             errorInfo = AppErrorMapper.map(error, context: "추억 리캡 영상 내보내기")
             haptics.playErrorShake()
         }
+    }
+
+    private func finishTripAndReturnHome() {
+        haptics.playSuccessConfirm()
+        audioPlayer.stop()
+        ActiveRoomStore.shared.clear()
+        dismiss()
+        onTripFinished?()
     }
 
     // MARK: - Springs

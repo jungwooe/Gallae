@@ -141,17 +141,43 @@ nonisolated enum RecapAudioSynthesizer {
 
 // MARK: - 슬라이드쇼 실시간 배경음악 플레이어
 
+private nonisolated final class AudioPlayerBox: @unchecked Sendable {
+    let player: AVAudioPlayer
+
+    init(_ player: AVAudioPlayer) {
+        self.player = player
+    }
+}
+
 @Observable
 final class RecapAudioPlayer {
     private(set) var isPlayingAudio = false
     var isMuted = false {
         didSet {
-            audioPlayer?.volume = isMuted ? 0 : 0.72
+            let targetVolume = currentTargetVolume
+            guard let player = audioPlayer else { return }
+            let box = AudioPlayerBox(player)
+            audioQueue.async {
+                box.player.volume = targetVolume
+            }
         }
     }
 
+    private static let defaultVolume: Float = 0.72
+
+    /// 모든 AVAudioSession · AVAudioPlayer 호출을 메인 스레드 밖에서 직렬 실행하는 전용 백그라운드 큐
+    private let audioQueue = DispatchQueue(
+        label: "com.jungwoolee.TravelMission.recapAudio",
+        qos: .userInitiated
+    )
+
     private var audioPlayer: AVAudioPlayer?
     private var loadedTrack: RecapMusicTrack?
+    private var playbackGeneration: UInt64 = 0
+
+    private var currentTargetVolume: Float {
+        isMuted ? 0 : Self.defaultVolume
+    }
 
     func play(track: RecapMusicTrack) {
         guard track.hasAudio else {
@@ -160,22 +186,25 @@ final class RecapAudioPlayer {
         }
 
         if loadedTrack == track, let player = audioPlayer {
-            player.volume = isMuted ? 0 : 0.72
-            if !player.isPlaying {
-                player.play()
-            }
-            isPlayingAudio = true
+            startExistingPlayer(player)
             return
         }
 
         stop()
+        playbackGeneration &+= 1
+        let expectedGeneration = playbackGeneration
+        let initialVolume = currentTargetVolume
+        let queue = audioQueue
 
-        Task {
-            let fileURL = await Task.detached(priority: .userInitiated) {
-                try? RecapAudioSynthesizer.synthesizeTrack(track, durationSeconds: 24.0)
-            }.value
+        queue.async { [weak self] in
+            guard let fileURL = try? RecapAudioSynthesizer.synthesizeTrack(track, durationSeconds: 24.0) else {
+                Task { @MainActor [weak self] in
+                    guard let self, self.playbackGeneration == expectedGeneration else { return }
+                    self.isPlayingAudio = false
+                }
+                return
+            }
 
-            guard let fileURL else { return }
             do {
                 let session = AVAudioSession.sharedInstance()
                 try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
@@ -183,38 +212,99 @@ final class RecapAudioPlayer {
 
                 let player = try AVAudioPlayer(contentsOf: fileURL)
                 player.numberOfLoops = -1
-                player.volume = isMuted ? 0 : 0.72
+                player.volume = initialVolume
                 player.prepareToPlay()
-                player.play()
-                self.audioPlayer = player
-                self.loadedTrack = track
-                self.isPlayingAudio = true
+                let started = player.play()
+                let box = AudioPlayerBox(player)
+
+                Task { @MainActor [weak self] in
+                    guard let self, self.playbackGeneration == expectedGeneration else {
+                        queue.async {
+                            box.player.stop()
+                        }
+                        return
+                    }
+
+                    let latestVolume = self.currentTargetVolume
+                    if latestVolume != initialVolume {
+                        queue.async {
+                            box.player.volume = latestVolume
+                        }
+                    }
+
+                    self.audioPlayer = box.player
+                    self.loadedTrack = track
+                    self.isPlayingAudio = started
+                }
             } catch {
-                self.isPlayingAudio = false
+                Task { @MainActor [weak self] in
+                    guard let self, self.playbackGeneration == expectedGeneration else { return }
+                    self.isPlayingAudio = false
+                }
             }
         }
     }
 
     func pause() {
-        audioPlayer?.pause()
+        playbackGeneration &+= 1
         isPlayingAudio = false
+        guard let player = audioPlayer else { return }
+        let box = AudioPlayerBox(player)
+        audioQueue.async {
+            box.player.pause()
+        }
     }
 
     func resume(track: RecapMusicTrack) {
-        guard track.hasAudio else { return }
+        guard track.hasAudio else {
+            stop()
+            return
+        }
         if loadedTrack == track, let player = audioPlayer {
-            player.volume = isMuted ? 0 : 0.72
-            player.play()
-            isPlayingAudio = true
+            startExistingPlayer(player)
         } else {
             play(track: track)
         }
     }
 
     func stop() {
-        audioPlayer?.stop()
+        playbackGeneration &+= 1
+        let previousPlayer = audioPlayer
         audioPlayer = nil
         loadedTrack = nil
         isPlayingAudio = false
+
+        guard let previousPlayer else { return }
+        let box = AudioPlayerBox(previousPlayer)
+        audioQueue.async {
+            box.player.stop()
+        }
+    }
+
+    private func startExistingPlayer(_ player: AVAudioPlayer) {
+        playbackGeneration &+= 1
+        let expectedGeneration = playbackGeneration
+        let targetVolume = currentTargetVolume
+        let box = AudioPlayerBox(player)
+        let queue = audioQueue
+
+        queue.async { [weak self] in
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try? session.setActive(true)
+
+            box.player.volume = targetVolume
+            let started = box.player.isPlaying || box.player.play()
+
+            Task { @MainActor [weak self] in
+                guard let self, self.playbackGeneration == expectedGeneration else {
+                    queue.async {
+                        box.player.pause()
+                    }
+                    return
+                }
+                self.isPlayingAudio = started
+            }
+        }
     }
 }

@@ -398,6 +398,7 @@ struct JoinRoomSheet: View {
                 inviteCode: sanitizedCode,
                 nickname: cleanedName
             )
+            ActiveRoomStore.shared.save(session: joinedSession)
             haptics.playSuccessConfirm()
             dismiss()
             onJoined(joinedSession)

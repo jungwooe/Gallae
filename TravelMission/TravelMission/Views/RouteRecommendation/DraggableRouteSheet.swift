@@ -20,6 +20,7 @@ struct DraggableRouteSheet: View {
     let selectedDayIndex: Int
     let selectedPlaceID: String?
     let swappingStopIndex: Int?
+    let isRerollingRoute: Bool
     let isLiveOptimized: Bool
     let isCreatingRoom: Bool
     @Binding var detent: RouteSheetDetent
@@ -27,6 +28,8 @@ struct DraggableRouteSheet: View {
     let bottomSafeAreaInset: CGFloat
     let onSelectDay: (Int) -> Void
     let onSelectStop: (RouteStopItem) -> Void
+    let onOpenDetail: (Int, RouteStopItem) -> Void
+    let onNavigateStop: (RouteStopItem) -> Void
     let onSwapStop: (Int) -> Void
     let onStartTrip: () -> Void
 
@@ -89,8 +92,10 @@ struct DraggableRouteSheet: View {
                                 isLast: index == currentDay.stops.count - 1,
                                 isSelected: selectedPlaceID == stop.place.id,
                                 isSwapping: swappingStopIndex == index,
-                                isAnySwapping: swappingStopIndex != nil,
+                                isAnySwapping: swappingStopIndex != nil || isRerollingRoute,
                                 onSelect: { onSelectStop(stop) },
+                                onOpenDetail: { onOpenDetail(index, stop) },
+                                onNavigate: { onNavigateStop(stop) },
                                 onSwap: { onSwapStop(index) }
                             )
                             .id(stop.place.id)
@@ -332,7 +337,7 @@ struct DraggableRouteSheet: View {
                 )
             }
             .buttonStyle(.tactileSelection)
-            .disabled(isCreatingRoom || swappingStopIndex != nil)
+            .disabled(isCreatingRoom || swappingStopIndex != nil || isRerollingRoute)
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, max(bottomSafeAreaInset, 10) + 4)
@@ -362,7 +367,7 @@ private struct RouteMetricLabel: View {
     }
 }
 
-// MARK: - 개별 타임라인 행 + 장소 카드 ([변경] 버튼 포함)
+// MARK: - 개별 타임라인 행 + 장소 카드 ([길찾기] · [다른 곳으로 바꾸기] · 고도화 메타데이터 뱃지)
 
 private struct TimelineStopRow: View {
     let stop: RouteStopItem
@@ -373,6 +378,8 @@ private struct TimelineStopRow: View {
     let isSwapping: Bool
     let isAnySwapping: Bool
     let onSelect: () -> Void
+    let onOpenDetail: () -> Void
+    let onNavigate: () -> Void
     let onSwap: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -446,11 +453,13 @@ private struct TimelineStopRow: View {
 
                 RouteStopCard(
                     stop: stop,
-                    showParkingBadge: transport == .car,
+                    showParkingEmphasis: transport == .car,
                     isSelected: isSelected,
                     isSwapping: isSwapping,
                     isAnySwapping: isAnySwapping,
                     onSelect: onSelect,
+                    onOpenDetail: onOpenDetail,
+                    onNavigate: onNavigate,
                     onSwap: onSwap
                 )
                 .id(stop.place.id)
@@ -469,15 +478,17 @@ private struct TimelineStopRow: View {
 
 private struct RouteStopCard: View {
     let stop: RouteStopItem
-    let showParkingBadge: Bool
+    let showParkingEmphasis: Bool
     let isSelected: Bool
     let isSwapping: Bool
     let isAnySwapping: Bool
     let onSelect: () -> Void
+    let onOpenDetail: () -> Void
+    let onNavigate: () -> Void
     let onSwap: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .top, spacing: 8) {
                 Button(action: onSelect) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -497,12 +508,6 @@ private struct RouteStopCard: View {
                                 .fontDesign(.rounded)
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
-
-                            if showParkingBadge, let parkingText = stop.place.parkingBadgeText {
-                                Text(parkingText)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                            }
                         }
 
                         Text(stop.place.name)
@@ -519,8 +524,51 @@ private struct RouteStopCard: View {
                 }
                 .buttonStyle(.plain)
 
+                Button(action: onOpenDetail) {
+                    HStack(spacing: 3) {
+                        Text("상세")
+                            .font(.caption2.weight(.semibold))
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                }
+                .buttonStyle(.tactileSelection)
+                .accessibilityLabel("\(stop.place.name) 상세 정보 보기")
+            }
+
+            // 고도화된 장소 메타데이터 뱃지 (영업시간 · 정기 휴무 · 브레이크 타임 · 도보 난이도 · 주차)
+            PlaceMetadataBadgesView(
+                place: stop.place,
+                emphasizeParking: showParkingEmphasis
+            )
+
+            Rectangle()
+                .fill(Color(.separator).opacity(0.28))
+                .frame(height: 0.5)
+
+            // 하단 액션 바: [길찾기] + [다른 곳으로 바꾸기]
+            HStack(spacing: 8) {
+                Button(action: onNavigate) {
+                    Label("길찾기", systemImage: "location.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(
+                            Color(.tertiarySystemGroupedBackground),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.tactileSelection)
+                .accessibilityLabel("\(stop.place.name) 길찾기")
+
                 Button(action: onSwap) {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         if isSwapping {
                             ProgressView()
                                 .controlSize(.mini)
@@ -529,12 +577,13 @@ private struct RouteStopCard: View {
                                 .font(.caption2.weight(.semibold))
                                 .accessibilityHidden(true)
                         }
-                        Text("변경")
+                        Text(isSwapping ? "장소 교체 중..." : "다른 곳으로 바꾸기")
                             .font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
                     .background(
                         Color.accentColor.opacity(0.12),
                         in: Capsule()
@@ -542,7 +591,7 @@ private struct RouteStopCard: View {
                 }
                 .buttonStyle(.tactileSelection)
                 .disabled(isAnySwapping)
-                .accessibilityLabel("\(stop.place.name) 다른 장소로 변경")
+                .accessibilityLabel("\(stop.place.name) 다른 곳으로 바꾸기")
             }
         }
         .padding(14)

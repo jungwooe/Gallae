@@ -34,6 +34,8 @@ final class TravelSetupViewModel {
     private(set) var dataSourceState: RegionDataSourceState = .idle
     private(set) var randomRollCount: Int = 0
     private(set) var isRecommendingRoute: Bool = false
+    private(set) var isResumingActiveRoom: Bool = false
+    var resumeRoomErrorMessage: String?
 
     // MARK: - 다음 화면(AI 추천 동선 / 동행자 미션 보드) 네비게이션 상태
     var recommendedRoute: RoutePlan?
@@ -42,15 +44,22 @@ final class TravelSetupViewModel {
     private let regionService: any RegionFetching
     let routeService: any RoutePlanning
     let roomService: any RoomServicing
+    let activeRoomStore: ActiveRoomStore
 
     init(
         regionService: any RegionFetching = RegionAPIService(),
         routeService: any RoutePlanning = RouteAPIService(),
-        roomService: any RoomServicing = CompanionRoomService.shared
+        roomService: any RoomServicing = CompanionRoomService.shared,
+        activeRoomStore: ActiveRoomStore = .shared
     ) {
         self.regionService = regionService
         self.routeService = routeService
         self.roomService = roomService
+        self.activeRoomStore = activeRoomStore
+    }
+
+    var activeRoom: ActiveRoomRecord? {
+        activeRoomStore.activeRoom
     }
 
     // MARK: - 파생 상태
@@ -150,8 +159,31 @@ final class TravelSetupViewModel {
             let route = try await routeService.recommendRoute(for: configuration)
             recommendedRoute = route
         } catch {
-            recommendedRoute = LocalRouteFallbackPlanner.recommend(for: configuration)
+            recommendedRoute = LocalRouteFallbackPlanner.recommend(
+                for: configuration,
+                variationSeed: Int.random(in: 1...999_999)
+            )
         }
+    }
+
+    func resumeActiveRoom() async {
+        guard !isResumingActiveRoom, let record = activeRoomStore.activeRoom else { return }
+        isResumingActiveRoom = true
+        defer { isResumingActiveRoom = false }
+
+        let cached = activeRoomStore.cachedSessionSnapshot(for: record.roomId)
+        do {
+            let session = try await roomService.resumeRoom(record: record, cachedSession: cached)
+            activeRoomStore.save(session: session)
+            joinedRoomSession = session
+        } catch {
+            let mapped = AppErrorMapper.map(error, context: "진행 중인 여행 복원")
+            resumeRoomErrorMessage = mapped.message
+        }
+    }
+
+    func clearActiveRoom() {
+        activeRoomStore.clear()
     }
 
     func resetAll() {

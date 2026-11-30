@@ -7,6 +7,7 @@ protocol RoomServicing: Sendable {
 
     func createRoom(from route: RoutePlan, hostNickname: String) async throws -> RoomSession
     func joinRoom(inviteCode: String, nickname: String) async throws -> RoomSession
+    func resumeRoom(record: ActiveRoomRecord, cachedSession: RoomSession?) async throws -> RoomSession
     func fetchMissions(roomId: UUID) async throws -> [RoomMission]
     func fetchMembers(roomId: UUID) async throws -> [RoomMember]
     func updateMissionCompletion(
@@ -114,6 +115,16 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
 
         print("[Supabase] 환경 변수 미설정으로 Mock 모드 방 입장 — code=\(sanitizedCode)")
         return try await mockStore.joinRoom(inviteCode: sanitizedCode, nickname: cleanedNickname)
+    }
+
+    func resumeRoom(record: ActiveRoomRecord, cachedSession: RoomSession?) async throws -> RoomSession {
+        if config.isConfigured {
+            print("[Supabase] 활성 방 자동 복원 시작 — roomId=\(record.roomId), code=\(record.inviteCode)")
+            return try await resumeSupabaseRoom(record: record)
+        }
+
+        print("[Supabase] Mock 모드 활성 방 자동 복원 — code=\(record.inviteCode)")
+        return try await mockStore.resumeRoom(record: record, cachedSession: cachedSession)
     }
 
     func fetchMissions(roomId: UUID) async throws -> [RoomMission] {
@@ -384,6 +395,60 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
             members: allMembers,
             missions: missions,
             currentMember: joinedMember,
+            connectionMode: .supabaseLive
+        )
+    }
+
+    private func resumeSupabaseRoom(record: ActiveRoomRecord) async throws -> RoomSession {
+        let roomByIdRequest = try makeSupabaseRequest(
+            path: "rooms",
+            queryItems: [
+                URLQueryItem(name: "id", value: "eq.\(record.roomId.uuidString.lowercased())"),
+                URLQueryItem(name: "select", value: "*")
+            ]
+        )
+        var rooms = try await perform(roomByIdRequest, as: [TravelRoom].self)
+        if rooms.isEmpty {
+            let roomByCodeRequest = try makeSupabaseRequest(
+                path: "rooms",
+                queryItems: [
+                    URLQueryItem(name: "invite_code", value: "eq.\(record.inviteCode)"),
+                    URLQueryItem(name: "select", value: "*")
+                ]
+            )
+            rooms = try await perform(roomByCodeRequest, as: [TravelRoom].self)
+        }
+
+        guard let room = rooms.first else {
+            throw CompanionRoomError.roomNotFound(code: record.inviteCode)
+        }
+
+        async let membersTask = fetchSupabaseMembers(roomId: room.id)
+        async let missionsTask = fetchSupabaseMissions(roomId: room.id)
+        let (allMembers, missions) = try await (membersTask, missionsTask)
+
+        let resolvedMember: RoomMember
+        if let matched = allMembers.first(where: { $0.nickname == record.nickname }) {
+            resolvedMember = matched
+        } else if let host = allMembers.first(where: \.isHost) {
+            resolvedMember = host
+        } else if let first = allMembers.first {
+            resolvedMember = first
+        } else {
+            resolvedMember = RoomMember(
+                id: UUID(),
+                roomId: room.id,
+                nickname: record.nickname.isEmpty ? "동행자" : record.nickname,
+                isHost: record.isHost,
+                joinedAt: Date()
+            )
+        }
+
+        return RoomSession(
+            room: room,
+            members: allMembers,
+            missions: missions,
+            currentMember: resolvedMember,
             connectionMode: .supabaseLive
         )
     }
@@ -892,6 +957,51 @@ actor MockRoomStore {
         )
     }
 
+    func resumeRoom(record: ActiveRoomRecord, cachedSession: RoomSession?) async throws -> RoomSession {
+        await ensureDemoRoomSeeded()
+
+        if let stored = roomsById[record.roomId] {
+            let member = stored.members.first(where: { $0.nickname == record.nickname })
+                ?? stored.members.first(where: \.isHost)
+                ?? stored.members.first
+                ?? RoomMember(id: UUID(), roomId: stored.room.id, nickname: record.nickname, isHost: record.isHost, joinedAt: Date())
+            return RoomSession(
+                room: stored.room,
+                members: stored.members,
+                missions: stored.missions,
+                currentMember: member,
+                connectionMode: .mockLocal
+            )
+        }
+
+        if let cachedSession {
+            let restored = StoredRoom(
+                room: cachedSession.room,
+                members: cachedSession.members,
+                missions: cachedSession.missions
+            )
+            roomsById[cachedSession.room.id] = restored
+            roomIdByInviteCode[cachedSession.room.inviteCode] = cachedSession.room.id
+            return cachedSession
+        }
+
+        if let existingId = roomIdByInviteCode[record.inviteCode], let stored = roomsById[existingId] {
+            let member = stored.members.first(where: { $0.nickname == record.nickname })
+                ?? stored.members.first(where: \.isHost)
+                ?? stored.members.first
+                ?? RoomMember(id: UUID(), roomId: stored.room.id, nickname: record.nickname, isHost: record.isHost, joinedAt: Date())
+            return RoomSession(
+                room: stored.room,
+                members: stored.members,
+                missions: stored.missions,
+                currentMember: member,
+                connectionMode: .mockLocal
+            )
+        }
+
+        throw CompanionRoomError.roomNotFound(code: record.inviteCode)
+    }
+
     func missions(for roomId: UUID) -> [RoomMission] {
         roomsById[roomId]?.missions ?? []
     }
@@ -981,6 +1091,11 @@ struct PreviewRoomService: RoomServicing {
 
     func joinRoom(inviteCode: String, nickname: String) async throws -> RoomSession {
         try await MockRoomStore.shared.joinRoom(inviteCode: inviteCode, nickname: nickname)
+    }
+
+    func resumeRoom(record: ActiveRoomRecord, cachedSession: RoomSession?) async throws -> RoomSession {
+        if let cachedSession { return cachedSession }
+        return try await MockRoomStore.shared.resumeRoom(record: record, cachedSession: nil)
     }
 
     func fetchMissions(roomId: UUID) async throws -> [RoomMission] {

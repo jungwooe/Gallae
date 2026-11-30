@@ -30,6 +30,7 @@ final class MissionBoardViewModel {
 
     private let roomService: any RoomServicing
     let mediaStorage: any MissionMediaStoring
+    private let activeRoomStore: ActiveRoomStore
     private let haptics = HapticsManager.shared
     private var bannerDismissTask: Task<Void, Never>?
     private var pendingRetryAction: (() async -> Void)?
@@ -37,7 +38,8 @@ final class MissionBoardViewModel {
     init(
         session: RoomSession,
         roomService: any RoomServicing = CompanionRoomService.shared,
-        mediaStorage: any MissionMediaStoring = LocalMissionMediaStorage.shared
+        mediaStorage: any MissionMediaStoring = LocalMissionMediaStorage.shared,
+        activeRoomStore: ActiveRoomStore = .shared
     ) {
         self.room = session.room
         self.currentMember = session.currentMember
@@ -48,6 +50,7 @@ final class MissionBoardViewModel {
         self.selectedDayNumber = session.room.itinerary.days.first?.dayNumber ?? 1
         self.roomService = roomService
         self.mediaStorage = mediaStorage
+        self.activeRoomStore = activeRoomStore
     }
 
     // MARK: - 파생 상태
@@ -125,6 +128,22 @@ final class MissionBoardViewModel {
             .first(where: { $0.dayNumber == mission.dayNumber })?
             .stops
             .first(where: { $0.place.id == mission.placeId })
+    }
+
+    func navigationDestination(for mission: RoomMission) -> MapNavigationDestination? {
+        if let place = stopDetail(for: mission)?.place ?? RoutePlace.seedPlace(by: mission.placeId) {
+            return MapNavigationDestination(place: place, transport: room.itinerary.transport)
+        }
+        return nil
+    }
+
+    func persistActiveRoomState() {
+        activeRoomStore.save(session: currentSessionSnapshot)
+    }
+
+    func leaveRoom() {
+        haptics.playSelectionTick()
+        activeRoomStore.clear()
     }
 
     // MARK: - 일차 전환
@@ -387,6 +406,7 @@ final class MissionBoardViewModel {
             missions.append(updated)
             missions.sort { ($0.dayNumber, $0.stopOrder) < ($1.dayNumber, $1.stopOrder) }
         }
+        activeRoomStore.updateSnapshot(from: currentSessionSnapshot)
     }
 
     private func showBanner(_ banner: RealtimeActivityBanner) {

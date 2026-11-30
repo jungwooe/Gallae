@@ -15,6 +15,11 @@
 			</array>
 		</dict>
 	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>nmap</string>
+		<string>kakaomap</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>동행자 방 초대 QR 코드 스캔 및 현장 미션 인증 사진 촬영을 위해 카메라 권한이 필요합니다.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

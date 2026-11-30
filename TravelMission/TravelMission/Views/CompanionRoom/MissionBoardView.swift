@@ -4,21 +4,27 @@ struct MissionBoardView: View {
     @State private var viewModel: MissionBoardViewModel
     @State private var inviteSheetSession: RoomSession?
     @State private var verificationTarget: MissionVerificationTarget?
+    @State private var mapDestination: MapNavigationDestination?
     @State private var showRecapSheet = false
+    @State private var showLeaveRoomDialog = false
     @State private var appeared = false
 
     private let verificationService: any MissionVerifying
+    private let onExitRoom: (() -> Void)?
 
     @Namespace private var dayChipNamespace
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         session: RoomSession,
         roomService: any RoomServicing = CompanionRoomService.shared,
         verificationService: any MissionVerifying = MissionVerificationAPIService.shared,
-        mediaStorage: any MissionMediaStoring = LocalMissionMediaStorage.shared
+        mediaStorage: any MissionMediaStoring = LocalMissionMediaStorage.shared,
+        onExitRoom: (() -> Void)? = nil
     ) {
         self.verificationService = verificationService
+        self.onExitRoom = onExitRoom
         _viewModel = State(
             initialValue: MissionBoardViewModel(
                 session: session,
@@ -78,6 +84,12 @@ struct MissionBoardView: View {
                                 mission: activeMission,
                                 stopDetail: activeStop,
                                 isUpdating: viewModel.updatingMissionIDs.contains(activeMission.id),
+                                onNavigate: viewModel.navigationDestination(for: activeMission).map { destination in
+                                    {
+                                        HapticsManager.shared.playSelectionTick()
+                                        mapDestination = destination
+                                    }
+                                },
                                 onVerify: {
                                     verificationTarget = MissionVerificationTarget(
                                         mission: activeMission,
@@ -186,8 +198,37 @@ struct MissionBoardView: View {
                 } label: {
                     Label("동행자 초대", systemImage: "qrcode")
                 }
+
+                Menu {
+                    Button(role: .destructive) {
+                        HapticsManager.shared.playSelectionTick()
+                        showLeaveRoomDialog = true
+                    } label: {
+                        Label("방 나가기", systemImage: "rectangle.portrait.and.arrow.right")
+                    }
+                } label: {
+                    Label("더보기", systemImage: "ellipsis.circle")
+                }
             }
         }
+        .confirmationDialog(
+            "이 여행 방에서 나가시겠어요?",
+            isPresented: $showLeaveRoomDialog,
+            titleVisibility: .visible
+        ) {
+            Button("방 나가기", role: .destructive) {
+                viewModel.leaveRoom()
+                if let onExitRoom {
+                    onExitRoom()
+                } else {
+                    dismiss()
+                }
+            }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("방에서 나가면 홈 화면의 '진행 중인 여행 이어하기' 배너가 초기화됩니다. 초대 코드(\(viewModel.room.inviteCode))로 언제든 다시 입장할 수 있어요.")
+        }
+        .mapNavigationDialog(destination: $mapDestination)
         .sheet(item: $inviteSheetSession) { snapshot in
             RoomInviteSheet(
                 session: snapshot,
@@ -214,11 +255,20 @@ struct MissionBoardView: View {
                 missions: viewModel.missions,
                 verificationComments: viewModel.verificationComments,
                 currentMemberName: viewModel.currentMember.nickname,
-                mediaStorage: viewModel.mediaStorage
+                mediaStorage: viewModel.mediaStorage,
+                onTripFinished: {
+                    viewModel.leaveRoom()
+                    if let onExitRoom {
+                        onExitRoom()
+                    } else {
+                        dismiss()
+                    }
+                }
             )
         }
         .task {
             appeared = true
+            viewModel.persistActiveRoomState()
             await viewModel.observeRealtimeEvents()
         }
     }
@@ -314,6 +364,12 @@ struct MissionBoardView: View {
                         isUpdating: viewModel.updatingMissionIDs.contains(mission.id),
                         aiComment: viewModel.verificationComments[mission.id],
                         isSoftLockPassed: viewModel.softLockPassedMissionIDs.contains(mission.id),
+                        onNavigate: viewModel.navigationDestination(for: mission).map { destination in
+                            {
+                                HapticsManager.shared.playSelectionTick()
+                                mapDestination = destination
+                            }
+                        },
                         onVerify: {
                             verificationTarget = MissionVerificationTarget(
                                 mission: mission,
@@ -536,6 +592,7 @@ private struct ActiveMissionHeroCard: View {
     let mission: RoomMission
     let stopDetail: RouteStopItem?
     let isUpdating: Bool
+    let onNavigate: (() -> Void)?
     let onVerify: () -> Void
 
     var body: some View {
@@ -586,32 +643,50 @@ private struct ActiveMissionHeroCard: View {
                     .padding(.top, 2)
             }
 
-            Button(action: onVerify) {
-                HStack(spacing: 8) {
-                    if isUpdating {
-                        ProgressView()
-                            .tint(.white)
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: "camera.viewfinder")
-                            .font(.body.weight(.semibold))
-                            .accessibilityHidden(true)
+            HStack(spacing: 10) {
+                if let onNavigate {
+                    Button(action: onNavigate) {
+                        Label("길찾기", systemImage: "location.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 14)
+                            .background(
+                                Color.accentColor.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
                     }
-
-                    Text("미션 인증하기")
-                        .font(.headline)
+                    .buttonStyle(.tactileSelection)
+                    .accessibilityLabel("\(mission.placeName) 외부 지도 앱으로 길찾기")
                 }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .background(
-                    Color.accentColor,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
+
+                Button(action: onVerify) {
+                    HStack(spacing: 8) {
+                        if isUpdating {
+                            ProgressView()
+                                .tint(.white)
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "camera.viewfinder")
+                                .font(.body.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+
+                        Text("미션 인증하기")
+                            .font(.headline)
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(
+                        Color.accentColor,
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
+                }
+                .buttonStyle(.tactileSelection)
+                .disabled(isUpdating)
+                .accessibilityLabel("\(mission.placeName) 현장 GPS 및 AI 사진 미션 인증하기")
             }
-            .buttonStyle(.tactileSelection)
-            .disabled(isUpdating)
-            .accessibilityLabel("\(mission.placeName) 현장 GPS 및 AI 사진 미션 인증하기")
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -818,6 +893,7 @@ private struct MissionTimelineCard: View {
     let isUpdating: Bool
     let aiComment: String?
     let isSoftLockPassed: Bool
+    let onNavigate: (() -> Void)?
     let onVerify: () -> Void
     let onToggle: () -> Void
 
@@ -924,16 +1000,33 @@ private struct MissionTimelineCard: View {
                     }
                     .padding(.top, 2)
                 } else {
-                    HStack(alignment: .center, spacing: 8) {
+                    HStack(alignment: .center, spacing: 6) {
                         if let stopDetail {
                             Text("예상 방문 \(stopDetail.arrivalTime)–\(stopDetail.departureTime)")
                                 .font(.caption2)
                                 .fontDesign(.rounded)
                                 .monospacedDigit()
                                 .foregroundStyle(.tertiary)
+                                .lineLimit(1)
                         }
 
                         Spacer(minLength: 4)
+
+                        if let onNavigate {
+                            Button(action: onNavigate) {
+                                Label("길찾기", systemImage: "location.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        Color(.tertiarySystemGroupedBackground),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.tactileSelection)
+                            .accessibilityLabel("\(mission.placeName) 길찾기")
+                        }
 
                         Button(action: onVerify) {
                             Label("미션 인증하기", systemImage: "camera.viewfinder")

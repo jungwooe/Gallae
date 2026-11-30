@@ -18,6 +18,7 @@ struct MissionVerificationSheet: View {
     @State private var errorInfo: UserFriendlyErrorInfo?
     @State private var showCameraPicker = false
     @State private var showCameraUnavailableAlert = false
+    @State private var mapDestination: MapNavigationDestination?
     @State private var failureShakeOffset: CGFloat = 0
     @State private var celebrationTrigger = 0
     @State private var gpsLockBounceTrigger = 0
@@ -44,7 +45,18 @@ struct MissionVerificationSheet: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         // 1. 대상 미션 요약 카드
-                        MissionTargetSummaryCard(target: target)
+                        MissionTargetSummaryCard(
+                            target: target,
+                            onNavigate: {
+                                haptics.playSelectionTick()
+                                mapDestination = MapNavigationDestination(
+                                    id: target.mission.placeId,
+                                    name: target.mission.placeName,
+                                    latitude: target.targetCoordinate.lat,
+                                    longitude: target.targetCoordinate.lng
+                                )
+                            }
+                        )
                             .opacity(appeared ? 1 : 0)
                             .offset(y: appeared ? 0 : 12)
                             .animation(staggerAnimation(index: 0), value: appeared)
@@ -180,6 +192,7 @@ struct MissionVerificationSheet: View {
             } message: {
                 Text("iOS 시뮬레이터나 카메라가 없는 기기에서는 '사진 보관함'에서 인증 사진을 선택해 주세요.")
             }
+            .mapNavigationDialog(destination: $mapDestination)
             .onChange(of: selectedPhotoItem) { _, newItem in
                 guard let newItem else { return }
                 Task {
@@ -402,6 +415,7 @@ struct MissionVerificationSheet: View {
 
 private struct MissionTargetSummaryCard: View {
     let target: MissionVerificationTarget
+    let onNavigate: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -427,14 +441,16 @@ private struct MissionTargetSummaryCard: View {
 
                 Spacer(minLength: 4)
 
-                Text(target.isLargeVenue ? "대형 장소 \(target.allowedRadiusMeters)m" : "골목 권역 \(target.allowedRadiusMeters)m")
-                    .font(.caption2.weight(.bold))
-                    .fontDesign(.rounded)
-                    .monospacedDigit()
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                Button(action: onNavigate) {
+                    Label("길찾기", systemImage: "location.fill")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.tactileSelection)
+                .accessibilityLabel("\(target.mission.placeName) 길찾기")
             }
 
             Text(target.mission.missionContent)
@@ -447,6 +463,19 @@ private struct MissionTargetSummaryCard: View {
                     Color(.tertiarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                 )
+
+            HStack {
+                Label(
+                    target.isLargeVenue ? "대형 장소 허용 반경 \(target.allowedRadiusMeters)m" : "골목 권역 허용 반경 \(target.allowedRadiusMeters)m",
+                    systemImage: "dot.radiowaves.left.and.right"
+                )
+                .font(.caption2.weight(.semibold))
+                .fontDesign(.rounded)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+
+                Spacer()
+            }
         }
         .padding(16)
         .background(

@@ -3,14 +3,20 @@ import SwiftUI
 struct RouteRecommendationView: View {
     @State private var viewModel: RouteRecommendationViewModel
     @State private var sheetDetent: RouteSheetDetent = .half
+    @State private var detailTarget: PlaceDetailSheetTarget?
+    @State private var mapDestination: MapNavigationDestination?
     @AppStorage("travelMission.memberNickname") private var savedNickname: String = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let onReturnHome: (() -> Void)?
 
     init(
         initialRoute: RoutePlan,
         routeService: any RoutePlanning = RouteAPIService(),
-        roomService: any RoomServicing = CompanionRoomService.shared
+        roomService: any RoomServicing = CompanionRoomService.shared,
+        onReturnHome: (() -> Void)? = nil
     ) {
+        self.onReturnHome = onReturnHome
         _viewModel = State(
             initialValue: RouteRecommendationViewModel(
                 initialRoute: initialRoute,
@@ -77,11 +83,21 @@ struct RouteRecommendationView: View {
                                 ? .opacity
                                 : .move(edge: .top).combined(with: .opacity)
                         )
+                    } else if let feedback = viewModel.swapFeedbackMessage {
+                        SwapFeedbackToast(message: feedback)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 4)
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .move(edge: .top).combined(with: .opacity)
+                            )
                     }
 
                     Spacer()
                 }
                 .animation(swapSpring, value: viewModel.lastSwapNotice)
+                .animation(swapSpring, value: viewModel.swapFeedbackMessage)
 
                 // 하단 Safe Area 끝까지 밀착되는 드래그 시트 + 일차 전환 칩 + 여행 시작 CTA
                 DraggableRouteSheet(
@@ -90,6 +106,7 @@ struct RouteRecommendationView: View {
                     selectedDayIndex: viewModel.selectedDayIndex,
                     selectedPlaceID: viewModel.selectedPlaceID,
                     swappingStopIndex: viewModel.swappingStopIndex,
+                    isRerollingRoute: viewModel.isRerollingRoute,
                     isLiveOptimized: viewModel.isLiveOptimized,
                     isCreatingRoom: viewModel.isCreatingRoom,
                     detent: $sheetDetent,
@@ -104,6 +121,21 @@ struct RouteRecommendationView: View {
                         withAnimation(selectionSpring) {
                             viewModel.selectStop(stop)
                         }
+                    },
+                    onOpenDetail: { index, stop in
+                        HapticsManager.shared.playSelectionTick()
+                        detailTarget = PlaceDetailSheetTarget(
+                            stopIndex: index,
+                            stop: stop,
+                            transport: viewModel.route.transport
+                        )
+                    },
+                    onNavigateStop: { stop in
+                        HapticsManager.shared.playSelectionTick()
+                        mapDestination = MapNavigationDestination(
+                            place: stop.place,
+                            transport: viewModel.route.transport
+                        )
                     },
                     onSwapStop: { index in
                         Task {
@@ -123,6 +155,36 @@ struct RouteRecommendationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task {
+                        await viewModel.rerollRoute()
+                    }
+                } label: {
+                    if viewModel.isRerollingRoute {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Label("새 코스", systemImage: "shuffle")
+                    }
+                }
+                .disabled(viewModel.isRerollingRoute || viewModel.swappingStopIndex != nil)
+                .accessibilityLabel("같은 권역에서 새로운 코스 다시 추천받기")
+            }
+        }
+        .sheet(item: $detailTarget) { target in
+            PlaceDetailSheet(
+                stop: target.stop,
+                transport: target.transport,
+                isSwapping: viewModel.swappingStopIndex != nil,
+                onSwap: {
+                    Task {
+                        await viewModel.swapStop(at: target.stopIndex)
+                    }
+                }
+            )
+        }
         .sheet(item: $viewModel.inviteSheetSession) { session in
             RoomInviteSheet(
                 session: session,
@@ -135,9 +197,14 @@ struct RouteRecommendationView: View {
         .navigationDestination(item: $viewModel.activeRoomSession) { session in
             MissionBoardView(
                 session: session,
-                roomService: viewModel.roomService
+                roomService: viewModel.roomService,
+                onExitRoom: {
+                    viewModel.activeRoomSession = nil
+                    onReturnHome?()
+                }
             )
         }
+        .mapNavigationDialog(destination: $mapDestination)
         .alert("동행자 방 생성 실패", item: $viewModel.roomCreationErrorMessage) { _ in
             Button("다시 시도") {
                 Task {
@@ -195,6 +262,31 @@ private struct SwapResultToast: View {
                 .font(.caption.weight(.bold))
                 .foregroundStyle(Color.accentColor)
                 .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 680)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+    }
+}
+
+private struct SwapFeedbackToast: View {
+    let message: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sparkles")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+
+            Text(message)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
