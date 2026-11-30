@@ -15,6 +15,7 @@ struct MissionVerificationSheet: View {
     @State private var isProcessingPhoto = false
     @State private var isVerifying = false
     @State private var verificationResult: MissionVerifyResponse?
+    @State private var consecutiveAIFailureCount = 0
     @State private var errorInfo: UserFriendlyErrorInfo?
     @State private var showCameraPicker = false
     @State private var showCameraUnavailableAlert = false
@@ -234,11 +235,11 @@ struct MissionVerificationSheet: View {
                         .font(.headline)
                 }
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(canSubmit ? .white : Color(.secondaryLabel))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 15)
             .background(
-                canSubmit ? Color.accentColor : Color(.systemGray3),
+                canSubmit ? Color.accentColor : Color(.tertiarySystemFill),
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
         }
@@ -254,7 +255,10 @@ struct MissionVerificationSheet: View {
         if preparedPhoto == nil {
             return "인증 사진을 선택해 주세요"
         }
-        if let prev = verificationResult, !prev.passed, prev.failureCount >= 2 {
+        if MissionSoftLockPolicy.willTriggerSoftLockOnNextSubmit(
+            gpsVerified: locationManager.gpsState.isVerified,
+            consecutiveFailureCount: max(consecutiveAIFailureCount, verificationResult?.failureCount ?? 0)
+        ) {
             return "3회차 신뢰 통과로 인증하기"
         }
         return "AI 사진 미션 인증하기"
@@ -349,7 +353,14 @@ struct MissionVerificationSheet: View {
         )
 
         do {
-            let response = try await verificationService.verifyMission(payload: payload)
+            let rawResponse = try await verificationService.verifyMission(payload: payload)
+            let evaluated = MissionSoftLockPolicy.evaluate(
+                response: rawResponse,
+                previousFailureCount: consecutiveAIFailureCount
+            )
+            let response = evaluated.resolvedResponse
+            consecutiveAIFailureCount = evaluated.updatedFailureCount
+
             withAnimation(settleSpring) {
                 verificationResult = response
             }
@@ -692,10 +703,10 @@ private struct PhotoSelectionCard: View {
                 Text("STEP 2")
                     .font(.caption2.weight(.bold).smallCaps())
                     .fontDesign(.rounded)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(isGPSVerified ? .white : Color(.secondaryLabel))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(isGPSVerified ? Color.accentColor : Color(.systemGray3), in: Capsule())
+                    .background(isGPSVerified ? Color.accentColor : Color(.tertiarySystemFill), in: Capsule())
 
                 Text("미션 인증 사진 선택")
                     .font(.subheadline.weight(.bold))

@@ -651,11 +651,11 @@ struct TravelSetupWizardBottomBar: View {
                                     }
                                 }
                             }
-                            .foregroundStyle(.white)
+                            .foregroundStyle(isConfirmEnabled ? .white : Color(.secondaryLabel))
                             .frame(maxWidth: .infinity, minHeight: 50)
                             .padding(.horizontal, 14)
                             .background(
-                                isConfirmEnabled ? Color.accentColor : Color(.quaternaryLabel),
+                                isConfirmEnabled ? Color.accentColor : Color(.tertiarySystemFill),
                                 in: RoundedRectangle(cornerRadius: 15, style: .continuous)
                             )
                         }

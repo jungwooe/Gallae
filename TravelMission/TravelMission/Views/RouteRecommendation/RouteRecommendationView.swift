@@ -142,6 +142,11 @@ struct RouteRecommendationView: View {
                             await viewModel.swapStop(at: index)
                         }
                     },
+                    onRerollRoute: {
+                        Task {
+                            await viewModel.rerollRoute()
+                        }
+                    },
                     onStartTrip: {
                         Task {
                             await viewModel.startTripAndCreateRoom(hostNickname: savedNickname)

@@ -101,7 +101,7 @@ struct ArchivedPhotoLightboxSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Color(white: 0.06).ignoresSafeArea()
+                Color(.systemBackground).ignoresSafeArea()
 
                 VStack(spacing: 0) {
                     Spacer(minLength: 8)
@@ -114,7 +114,7 @@ struct ArchivedPhotoLightboxSheet: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                 .overlay {
                                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                        .strokeBorder(.white.opacity(0.14), lineWidth: 1)
+                                        .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.8)
                                 }
                                 .padding(.horizontal, 16)
                                 .opacity(appeared ? 1 : 0)
@@ -125,7 +125,6 @@ struct ArchivedPhotoLightboxSheet: View {
                                 )
                         } else {
                             ProgressView()
-                                .tint(.white)
                                 .frame(height: 320)
                         }
                     }
@@ -139,12 +138,12 @@ struct ArchivedPhotoLightboxSheet: View {
                                 .font(.caption2.weight(.bold))
                                 .fontDesign(.rounded)
                                 .monospacedDigit()
-                                .foregroundStyle(Color(red: 0.55, green: 0.95, blue: 0.75))
+                                .foregroundStyle(Color.accentColor)
 
                             if let actor = record.completedBy, !actor.isEmpty {
                                 Text("· \(actor)님 촬영")
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .foregroundStyle(.secondary)
                             }
 
                             Spacer()
@@ -153,31 +152,31 @@ struct ArchivedPhotoLightboxSheet: View {
                                 Text(time)
                                     .font(.caption2.weight(.semibold))
                                     .fontDesign(.monospaced)
-                                    .foregroundStyle(.white.opacity(0.65))
+                                    .foregroundStyle(.secondary)
                             }
                         }
 
                         Text(record.placeName)
                             .font(.title3.weight(.bold))
                             .fontDesign(.serif)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.primary)
 
                         if let comment = record.aiComment, !comment.isEmpty {
                             Text("“\(comment)”")
                                 .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.90))
+                                .foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
 
                         HStack(spacing: 6) {
                             Image(systemName: "flag.fill")
                                 .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.55))
+                                .foregroundStyle(.secondary)
                                 .accessibilityHidden(true)
 
                             Text(record.missionContent)
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.68))
+                                .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
                         .padding(.top, 2)
@@ -185,12 +184,12 @@ struct ArchivedPhotoLightboxSheet: View {
                     .padding(18)
                     .frame(maxWidth: 640, alignment: .leading)
                     .background(
-                        .white.opacity(0.08),
+                        Color(.secondarySystemBackground),
                         in: RoundedRectangle(cornerRadius: 22, style: .continuous)
                     )
                     .overlay {
                         RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .strokeBorder(.white.opacity(0.12), lineWidth: 1)
+                            .strokeBorder(Color(.separator).opacity(0.28), lineWidth: 0.8)
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 20)
@@ -201,17 +200,15 @@ struct ArchivedPhotoLightboxSheet: View {
                     Text(regionName)
                         .font(.caption.weight(.bold))
                         .fontDesign(.monospaced)
-                        .foregroundStyle(.white.opacity(0.84))
+                        .foregroundStyle(.secondary)
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button("닫기") {
                         dismiss()
                     }
-                    .foregroundStyle(.white)
                 }
             }
-            .toolbarBackground(.hidden, for: .navigationBar)
             .task {
                 fullImage = await ArchivedMediaResolver.loadDownsampledImage(
                     relativePath: record.photoRelativePath,
@@ -247,14 +244,13 @@ struct RecapVideoPlayerSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 ZStack {
-                    Color(white: 0.06)
+                    Color(.systemBackground)
 
                     if let player {
                         VideoPlayer(player: player)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ProgressView()
-                            .tint(.white)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

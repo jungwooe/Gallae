@@ -9,6 +9,10 @@ struct DestinationCardPalette: Sendable {
     let emblemSymbol: String
     let seriesLabel: String
 
+    func adaptiveBadgeTint(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? accentGlow : badgeTint
+    }
+
     static func resolve(for candidate: DestinationCardCandidate) -> DestinationCardPalette {
         switch candidate.accentTheme {
         case "forestEmerald":
@@ -277,6 +281,7 @@ struct DestinationSectionView: View {
     let onRefresh: () -> Void
 
     @Namespace private var modeSegmentNamespace
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -305,7 +310,8 @@ struct DestinationSectionView: View {
                     onSubmit: onSearchSubmit,
                     onClear: onClearQuery,
                     onSelectQuickKeyword: onSelectQuickKeyword,
-                    onSelectMatchedCard: onSelectMatchedCard
+                    onSelectMatchedCard: onSelectMatchedCard,
+                    onSwitchToRandomMode: { onSelectMode(.random) }
                 )
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
             }
@@ -335,7 +341,18 @@ struct DestinationSectionView: View {
                         if isSelected {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(Color(.secondarySystemGroupedBackground))
-                                .shadow(color: Color.black.opacity(0.06), radius: 3, y: 1)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(
+                                            Color(.separator).opacity(colorScheme == .dark ? 0.40 : 0.16),
+                                            lineWidth: 0.7
+                                        )
+                                }
+                                .shadow(
+                                    color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06),
+                                    radius: 3,
+                                    y: 1
+                                )
                                 .matchedGeometryEffect(id: "destinationModeThumb", in: modeSegmentNamespace)
                         }
                     }
@@ -427,6 +444,7 @@ private struct DestinationManualSearchView: View {
     let onClear: () -> Void
     let onSelectQuickKeyword: (String) -> Void
     let onSelectMatchedCard: (DestinationCardCandidate) -> Void
+    let onSwitchToRandomMode: () -> Void
 
     @FocusState private var isSearchFieldFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -534,29 +552,40 @@ private struct DestinationManualSearchView: View {
                 }
                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             } else if let guidanceMessage, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "map.circle.fill")
-                        .font(.title3)
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(Color.accentColor)
-                        .accessibilityHidden(true)
+                ContentUnavailableView {
+                    Label("일치하는 여행지가 없어요", systemImage: "magnifyingglass")
+                        .font(.headline.weight(.bold))
+                } description: {
+                    Text(guidanceMessage)
+                        .font(.footnote)
+                } actions: {
+                    HStack(spacing: 10) {
+                        Button(action: onClear) {
+                            Label("검색어 지우기", systemImage: "xmark.circle")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                        }
+                        .buttonStyle(.tactileSelection)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("아직 준비 중인 여행지예요")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-
-                        Text(guidanceMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Button(action: onSwitchToRandomMode) {
+                            Label("랜덤 추천 보기", systemImage: "sparkles")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(Color.accentColor, in: Capsule())
+                        }
+                        .buttonStyle(.tactileSelection)
                     }
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
                 .background(
                     Color(.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous)
                 )
                 .transition(.opacity)
             } else if let selectedRegion {
@@ -592,8 +621,11 @@ private struct MatchedDestinationResultCard: View {
     let isSelected: Bool
     let onSelect: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         let palette = DestinationCardPalette.resolve(for: candidate)
+        let adaptiveTint = palette.adaptiveBadgeTint(for: colorScheme)
 
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 12) {
@@ -623,10 +655,10 @@ private struct MatchedDestinationResultCard: View {
                                 .font(.caption2.weight(.semibold))
                                 .fontDesign(.rounded)
                                 .monospacedDigit()
-                                .foregroundStyle(palette.badgeTint)
+                                .foregroundStyle(adaptiveTint)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2.5)
-                                .background(palette.badgeTint.opacity(0.12), in: Capsule())
+                                .background(adaptiveTint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: Capsule())
                         }
 
                         Text(candidate.region.districtSummary)
@@ -742,6 +774,31 @@ private struct RandomDestinationCardDeckView: View {
             }
 
             // 가로 스크롤 트레이딩 카드 덱 (모든 카드 동일 고정 폭·높이 + Overflow 원천 차단)
+            if candidates.isEmpty && !isLoading {
+                ContentUnavailableView {
+                    Label("추천 여행지 카드를 불러오지 못했어요", systemImage: "sparkles.rectangle.stack")
+                        .font(.headline.weight(.bold))
+                } description: {
+                    Text("서울 5개 파일럿 권역 카드를 다시 뽑아보세요.")
+                        .font(.footnote)
+                } actions: {
+                    Button(action: onShuffle) {
+                        Label("여행지 다시 뽑기", systemImage: "arrow.clockwise")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .background(Color.accentColor, in: Capsule())
+                    }
+                    .buttonStyle(.tactileSelection)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 280)
+                .background(
+                    Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+                )
+            } else {
             GeometryReader { geo in
                 let maxCardHeight = max(310, geo.size.height - 24)
                 let widthFromScreen = max(230, geo.size.width * 0.78)
@@ -838,6 +895,7 @@ private struct RandomDestinationCardDeckView: View {
                 Spacer()
             }
             .accessibilityHidden(true)
+            }
         }
     }
 }
@@ -983,6 +1041,10 @@ struct DestinationCardBackFace: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
+    private var adaptiveTint: Color {
+        palette.adaptiveBadgeTint(for: colorScheme)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // 상단 리빌 헤더 배너 (실제 사진 + 어두운 스크림으로 앞면과 일관된 톤 유지)
@@ -1045,10 +1107,10 @@ struct DestinationCardBackFace: View {
                                 ForEach(candidate.region.tags.prefix(4), id: \.self) { tag in
                                     Text("#\(tag)")
                                         .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(palette.badgeTint)
+                                        .foregroundStyle(adaptiveTint)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3.5)
-                                        .background(palette.badgeTint.opacity(0.12), in: Capsule())
+                                        .background(adaptiveTint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: Capsule())
                                 }
                             }
                         }
@@ -1063,12 +1125,12 @@ struct DestinationCardBackFace: View {
                         detailMetaRow(
                             icon: "clock.fill",
                             text: "\(candidate.estimatedDurationLabel) · 미션 \(candidate.estimatedMissionCount)개",
-                            tint: palette.badgeTint
+                            tint: adaptiveTint
                         )
                         detailMetaRow(
                             icon: "figure.walk.motion",
                             text: candidate.transportFitLabel,
-                            tint: palette.badgeTint
+                            tint: adaptiveTint
                         )
                     }
                     .padding(10)
@@ -1087,9 +1149,9 @@ struct DestinationCardBackFace: View {
                             HStack(spacing: 9) {
                                 Image(systemName: spot.categoryIconName)
                                     .font(.caption2.weight(.bold))
-                                    .foregroundStyle(palette.badgeTint)
+                                    .foregroundStyle(adaptiveTint)
                                     .frame(width: 24, height: 24)
-                                    .background(palette.badgeTint.opacity(0.13), in: Circle())
+                                    .background(adaptiveTint.opacity(colorScheme == .dark ? 0.18 : 0.13), in: Circle())
                                     .accessibilityHidden(true)
 
                                 VStack(alignment: .leading, spacing: 1) {

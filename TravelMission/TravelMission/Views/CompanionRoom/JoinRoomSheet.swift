@@ -134,12 +134,12 @@ struct JoinRoomSheet: View {
                                     .accessibilityHidden(true)
                             }
                         }
-                        .foregroundStyle(.white)
+                        .foregroundStyle(canJoin ? .white : Color(.secondaryLabel))
                         .frame(maxWidth: 540)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 15)
                         .background(
-                            canJoin ? Color.accentColor : Color(.quaternaryLabel),
+                            canJoin ? Color.accentColor : Color(.tertiarySystemFill),
                             in: RoundedRectangle(cornerRadius: 15, style: .continuous)
                         )
                     }

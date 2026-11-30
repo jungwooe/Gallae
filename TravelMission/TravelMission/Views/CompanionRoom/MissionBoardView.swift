@@ -354,47 +354,91 @@ struct MissionBoardView: View {
             }
             .padding(.horizontal, 4)
 
-            LazyVStack(spacing: 10) {
-                ForEach(Array(viewModel.missionsForSelectedDay.enumerated()), id: \.element.id) { index, mission in
-                    let isActive = viewModel.activeMission?.id == mission.id
-                    let stop = viewModel.stopDetail(for: mission)
-                    MissionTimelineCard(
-                        mission: mission,
-                        stopDetail: stop,
-                        isActive: isActive,
-                        isUpdating: viewModel.updatingMissionIDs.contains(mission.id),
-                        aiComment: viewModel.verificationComments[mission.id],
-                        isSoftLockPassed: viewModel.softLockPassedMissionIDs.contains(mission.id),
-                        onNavigate: viewModel.navigationDestination(for: mission).map { destination in
-                            {
-                                HapticsManager.shared.playSelectionTick()
-                                mapDestination = destination
-                            }
-                        },
-                        onVerify: {
-                            verificationTarget = MissionVerificationTarget(
-                                mission: mission,
-                                stopDetail: stop
-                            )
-                        },
-                        onToggle: {
-                            Task {
-                                await viewModel.toggleMission(mission)
-                            }
+            if viewModel.missionsForSelectedDay.isEmpty {
+                ContentUnavailableView {
+                    Label("아직 준비된 미션이 없어요", systemImage: "flag.slash")
+                        .font(.headline.weight(.bold))
+                } description: {
+                    Text("동행자 방의 실시간 미션 목록을 아직 불러오지 못했거나 이 일차에 등록된 미션이 없어요.")
+                        .font(.footnote)
+                } actions: {
+                    HStack(spacing: 10) {
+                        Button {
+                            HapticsManager.shared.playSelectionTick()
+                            Task { await viewModel.refreshLatestRoomState() }
+                        } label: {
+                            Label("미션 새로고침", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(Color.accentColor, in: Capsule())
                         }
-                    )
-                    .opacity(appeared ? 1 : 0)
-                    .offset(y: appeared ? 0 : 14)
-                    .animation(
-                        reduceMotion
-                            ? .easeOut(duration: 0.14)
-                            : .spring(response: 0.45, dampingFraction: 0.80)
-                                .delay(min(Double(index) * 0.055, 0.35)),
-                        value: appeared
-                    )
+                        .buttonStyle(.tactileSelection)
+
+                        Button {
+                            HapticsManager.shared.playSelectionTick()
+                            inviteSheetSession = viewModel.currentSessionSnapshot
+                        } label: {
+                            Label("방 정보 보기", systemImage: "qrcode")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.tactileSelection)
+                    }
                 }
+                .padding(.vertical, 18)
+                .frame(maxWidth: .infinity)
+                .background(
+                    Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                )
+            } else {
+                LazyVStack(spacing: 10) {
+                    ForEach(Array(viewModel.missionsForSelectedDay.enumerated()), id: \.element.id) { index, mission in
+                        let isActive = viewModel.activeMission?.id == mission.id
+                        let stop = viewModel.stopDetail(for: mission)
+                        MissionTimelineCard(
+                            mission: mission,
+                            stopDetail: stop,
+                            isActive: isActive,
+                            isUpdating: viewModel.updatingMissionIDs.contains(mission.id),
+                            aiComment: viewModel.verificationComments[mission.id],
+                            isSoftLockPassed: viewModel.softLockPassedMissionIDs.contains(mission.id),
+                            onNavigate: viewModel.navigationDestination(for: mission).map { destination in
+                                {
+                                    HapticsManager.shared.playSelectionTick()
+                                    mapDestination = destination
+                                }
+                            },
+                            onVerify: {
+                                verificationTarget = MissionVerificationTarget(
+                                    mission: mission,
+                                    stopDetail: stop
+                                )
+                            },
+                            onToggle: {
+                                Task {
+                                    await viewModel.toggleMission(mission)
+                                }
+                            }
+                        )
+                        .opacity(appeared ? 1 : 0)
+                        .offset(y: appeared ? 0 : 14)
+                        .animation(
+                            reduceMotion
+                                ? .easeOut(duration: 0.14)
+                                : .spring(response: 0.45, dampingFraction: 0.80)
+                                    .delay(min(Double(index) * 0.055, 0.35)),
+                            value: appeared
+                        )
+                    }
+                }
+                .animation(boardSpring, value: viewModel.missionsForSelectedDay)
             }
-            .animation(boardSpring, value: viewModel.missionsForSelectedDay)
         }
     }
 
@@ -1050,10 +1094,16 @@ private struct MissionTimelineCard: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            cardBackgroundColor,
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+                .overlay {
+                    if isActive {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.08))
+                    }
+                }
+        }
         .overlay {
             if isActive {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -1067,13 +1117,6 @@ private struct MissionTimelineCard: View {
             return .green
         }
         return isActive ? Color.accentColor : Color(.tertiarySystemFill)
-    }
-
-    private var cardBackgroundColor: Color {
-        if isActive {
-            return Color.accentColor.opacity(0.06)
-        }
-        return Color(.secondarySystemGroupedBackground)
     }
 }
 

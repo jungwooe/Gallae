@@ -500,18 +500,15 @@ struct TripArchiveDetailView: View {
             .padding(.horizontal, 4)
 
             if photos.isEmpty {
-                HStack(spacing: 10) {
-                    Image(systemName: "photo.on.rectangle.angled")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-
-                    Text("이 여행에 저장된 인증 사진이 없어요.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("저장된 인증 사진이 없어요", systemImage: "photo.on.rectangle.angled")
+                        .font(.subheadline.weight(.bold))
+                } description: {
+                    Text("현장 사진 미션을 인증하고 여행을 마무리하면 이곳에 추억 사진이 보관돼요.")
+                        .font(.caption)
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
                 .background(
                     Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -589,15 +586,45 @@ struct TripArchiveDetailView: View {
 
             VStack(spacing: 0) {
                 let items = filteredTimelineRecords
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, record in
-                    ArchivedTimelineStopRow(
-                        record: record,
-                        isLast: index == items.count - 1,
-                        onTapPhoto: record.hasPhoto ? {
-                            haptics.playSelectionTick()
-                            selectedPhotoRecord = record
-                        } : nil
-                    )
+                if items.isEmpty {
+                    ContentUnavailableView {
+                        Label("표시할 코스 기록이 없어요", systemImage: "map")
+                            .font(.subheadline.weight(.bold))
+                    } description: {
+                        Text(selectedDayFilter == nil
+                            ? "이 여행에 저장된 스팟 타임라인이 비어 있어요."
+                            : "선택한 일차에 기록된 스팟이 없어요.")
+                            .font(.caption)
+                    } actions: {
+                        if selectedDayFilter != nil {
+                            Button {
+                                haptics.playSelectionTick()
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.35, dampingFraction: 0.72)) {
+                                    selectedDayFilter = nil
+                                }
+                            } label: {
+                                Label("전체 일차 보기", systemImage: "list.bullet")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Color.accentColor, in: Capsule())
+                            }
+                            .buttonStyle(.tactileSelection)
+                        }
+                    }
+                    .padding(.vertical, 12)
+                } else {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, record in
+                        ArchivedTimelineStopRow(
+                            record: record,
+                            isLast: index == items.count - 1,
+                            onTapPhoto: record.hasPhoto ? {
+                                haptics.playSelectionTick()
+                                selectedPhotoRecord = record
+                            } : nil
+                        )
+                    }
                 }
             }
             .padding(16)

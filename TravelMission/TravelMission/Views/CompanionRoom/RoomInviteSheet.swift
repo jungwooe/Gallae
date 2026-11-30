@@ -159,7 +159,11 @@ struct RoomInviteSheet: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .fill(.white)
-                    .shadow(color: .black.opacity(0.06), radius: 10, y: 4)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.8)
+                    }
+                    .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
 
                 if let qrImage {
                     Image(uiImage: qrImage)

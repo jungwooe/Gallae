@@ -224,22 +224,13 @@ struct TripRecapSlideshowView: View {
     }
 
     private var emptySlidesCard: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "photo.stack.fill")
-                .font(.system(size: 42))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(Color.accentColor)
-                .accessibilityHidden(true)
-
-            Text("아직 모인 인증 사진이 없어요")
-                .font(.headline)
-                .foregroundStyle(.primary)
-
+        ContentUnavailableView {
+            Label("아직 모인 인증 사진이 없어요", systemImage: "photo.stack.fill")
+                .font(.headline.weight(.bold))
+        } description: {
             Text("현장 미션 인증을 통과하거나 보관함에서 여행 사진을 추가하면\n음악과 트랜지션이 담긴 추억 리캡 영상을 만들어 드려요.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
+        } actions: {
             HStack(spacing: 10) {
                 PhotosPicker(
                     selection: $selectedPickerItems,
@@ -270,7 +261,7 @@ struct TripRecapSlideshowView: View {
                 .buttonStyle(.tactileSelection)
             }
         }
-        .padding(24)
+        .padding(.vertical, 18)
         .frame(maxWidth: .infinity)
         .frame(minHeight: 280)
         .background(
@@ -618,11 +609,11 @@ struct TripRecapSlideshowView: View {
                             .font(.headline)
                     }
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle((slides.isEmpty || isExporting) ? Color(.secondaryLabel) : .white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 15)
                 .background(
-                    slides.isEmpty || isExporting ? Color(.systemGray3) : Color.accentColor,
+                    slides.isEmpty || isExporting ? Color(.tertiarySystemFill) : Color.accentColor,
                     in: RoundedRectangle(cornerRadius: 15, style: .continuous)
                 )
             }

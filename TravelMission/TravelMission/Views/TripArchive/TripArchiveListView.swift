@@ -168,38 +168,21 @@ struct TripArchiveListView: View {
                 )
                 #endif
 
-                VStack(spacing: 18) {
-                    ZStack {
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.accentColor.opacity(0.18), Color.accentColor.opacity(0.05)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .frame(width: 86, height: 86)
-
-                        Image(systemName: "book.pages.fill")
-                            .font(.system(size: 36, weight: .medium))
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(Color.accentColor)
-                            .accessibilityHidden(true)
-                    }
-
-                    VStack(spacing: 8) {
+                ContentUnavailableView {
+                    Label {
                         Text("아직 기록된 여행이 없어요")
                             .font(.title3.weight(.bold))
                             .fontDesign(.serif)
-                            .foregroundStyle(.primary)
-
-                        Text("서울 미션 여행을 마치거나 추억 리캡 영상을 만들면\n코스·인증 사진·동행자 기록이 일기장처럼 차곡차곡 쌓여요.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .lineSpacing(3)
+                    } icon: {
+                        Image(systemName: "book.pages.fill")
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(Color.accentColor)
                     }
-
+                } description: {
+                    Text("서울 미션 여행을 마치거나 추억 리캡 영상을 만들면\n코스·인증 사진·동행자 기록이 일기장처럼 차곡차곡 쌓여요.")
+                        .font(.subheadline)
+                        .lineSpacing(3)
+                } actions: {
                     if let onStartNewTrip {
                         Button {
                             haptics.playSelectionTick()
@@ -216,8 +199,8 @@ struct TripArchiveListView: View {
                         .padding(.top, 4)
                     }
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 40)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 32)
                 .frame(maxWidth: .infinity)
                 .background(
                     Color(uiColor: .secondarySystemGroupedBackground),
@@ -592,11 +575,11 @@ private struct DebugSampleGeneratorBanner: View {
                             .font(.footnote.weight(.bold))
                     }
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(isCreating ? Color(.secondaryLabel) : .white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 11)
                 .background(
-                    isCreating ? Color(uiColor: .systemGray3) : Color.orange,
+                    isCreating ? Color(uiColor: .tertiarySystemFill) : Color.orange,
                     in: RoundedRectangle(cornerRadius: 13, style: .continuous)
                 )
             }

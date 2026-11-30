@@ -31,6 +31,7 @@ struct DraggableRouteSheet: View {
     let onOpenDetail: (Int, RouteStopItem) -> Void
     let onNavigateStop: (RouteStopItem) -> Void
     let onSwapStop: (Int) -> Void
+    let onRerollRoute: (() -> Void)?
     let onStartTrip: () -> Void
 
     @State private var dragTranslation: CGFloat = 0
@@ -84,21 +85,44 @@ struct DraggableRouteSheet: View {
                             .padding(.bottom, 14)
                         }
 
-                        ForEach(Array(currentDay.stops.enumerated()), id: \.element.order) { index, stop in
-                            TimelineStopRow(
-                                stop: stop,
-                                transport: route.transport,
-                                isFirst: index == 0,
-                                isLast: index == currentDay.stops.count - 1,
-                                isSelected: selectedPlaceID == stop.place.id,
-                                isSwapping: swappingStopIndex == index,
-                                isAnySwapping: swappingStopIndex != nil || isRerollingRoute,
-                                onSelect: { onSelectStop(stop) },
-                                onOpenDetail: { onOpenDetail(index, stop) },
-                                onNavigate: { onNavigateStop(stop) },
-                                onSwap: { onSwapStop(index) }
-                            )
-                            .id(stop.place.id)
+                        if currentDay.stops.isEmpty {
+                            ContentUnavailableView {
+                                Label("표시할 추천 코스가 없어요", systemImage: "map")
+                                    .font(.headline.weight(.bold))
+                            } description: {
+                                Text("현재 일차에 배치된 장소가 비어 있어요. 새 코스를 다시 받아보세요.")
+                                    .font(.footnote)
+                            } actions: {
+                                if let onRerollRoute {
+                                    Button(action: onRerollRoute) {
+                                        Label("새 코스 다시 추천받기", systemImage: "shuffle")
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 18)
+                                            .padding(.vertical, 10)
+                                            .background(Color.accentColor, in: Capsule())
+                                    }
+                                    .buttonStyle(.tactileSelection)
+                                }
+                            }
+                            .padding(.vertical, 20)
+                        } else {
+                            ForEach(Array(currentDay.stops.enumerated()), id: \.element.order) { index, stop in
+                                TimelineStopRow(
+                                    stop: stop,
+                                    transport: route.transport,
+                                    isFirst: index == 0,
+                                    isLast: index == currentDay.stops.count - 1,
+                                    isSelected: selectedPlaceID == stop.place.id,
+                                    isSwapping: swappingStopIndex == index,
+                                    isAnySwapping: swappingStopIndex != nil || isRerollingRoute,
+                                    onSelect: { onSelectStop(stop) },
+                                    onOpenDetail: { onOpenDetail(index, stop) },
+                                    onNavigate: { onNavigateStop(stop) },
+                                    onSwap: { onSwapStop(index) }
+                                )
+                                .id(stop.place.id)
+                            }
                         }
                     }
                     .frame(maxWidth: 680)
@@ -134,7 +158,17 @@ struct DraggableRouteSheet: View {
                 style: .continuous
             )
             .fill(Color(.systemGroupedBackground))
-            .shadow(color: .black.opacity(0.10), radius: 14, y: -3)
+            .overlay {
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 24,
+                    bottomLeadingRadius: 0,
+                    bottomTrailingRadius: 0,
+                    topTrailingRadius: 24,
+                    style: .continuous
+                )
+                .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.7)
+            }
+            .shadow(color: .black.opacity(0.14), radius: 14, y: -3)
             .ignoresSafeArea(edges: .bottom)
         }
     }

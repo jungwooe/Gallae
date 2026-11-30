@@ -18,16 +18,19 @@ struct TravelSetupView: View {
     @State private var focusedCard: FocusedCardPresentation?
     @State private var autoAdvanceTask: Task<Void, Never>?
     @Binding var pendingInviteCode: String?
+    private let onReplayOnboarding: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let haptics = HapticsManager.shared
 
     init(
         viewModel: TravelSetupViewModel = TravelSetupViewModel(),
-        pendingInviteCode: Binding<String?> = .constant(nil)
+        pendingInviteCode: Binding<String?> = .constant(nil),
+        onReplayOnboarding: (() -> Void)? = nil
     ) {
         _viewModel = State(initialValue: viewModel)
         _pendingInviteCode = pendingInviteCode
+        self.onReplayOnboarding = onReplayOnboarding
     }
 
     var body: some View {
@@ -83,6 +86,18 @@ struct TravelSetupView: View {
                                 joinSheetRequest = JoinRoomSheetRequest(prefilledCode: nil)
                             }
                             .padding(.top, 6)
+
+                            #if DEBUG
+                            if let onReplayOnboarding {
+                                DebugOnboardingReplayCard(
+                                    onReplay: {
+                                        cancelPendingAutoAdvance()
+                                        haptics.playSelectionTick()
+                                        onReplayOnboarding()
+                                    }
+                                )
+                            }
+                            #endif
                         }
                     }
                     .frame(maxWidth: 680)
@@ -620,6 +635,55 @@ private struct JoinRoomEntryBannerButton: View {
         .accessibilityLabel("초대 코드로 방 입장하기, 6자리 방 코드 입력 또는 QR 스캔")
     }
 }
+
+// MARK: - DEBUG 전용 [온보딩 다시 보기] 테스트 카드 (Release 빌드 자동 제외)
+
+#if DEBUG
+private struct DebugOnboardingReplayCard: View {
+    let onReplay: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text("DEBUG")
+                .font(.caption2.weight(.black))
+                .fontDesign(.monospaced)
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.orange.opacity(0.16), in: Capsule())
+
+            Text("첫 실행 온보딩 시뮬레이터 확인")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Spacer(minLength: 6)
+
+            Button(action: onReplay) {
+                Label("온보딩 다시 보기", systemImage: "sparkles.rectangle.stack")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.tactileSelection)
+            .accessibilityLabel("첫 실행 온보딩 다시 보기")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.9)
+        }
+    }
+}
+#endif
 
 // MARK: - Xcode Previews (자체 Mock 데이터 사용, 네트워크 의존 없음)
 

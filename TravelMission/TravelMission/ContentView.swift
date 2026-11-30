@@ -18,8 +18,10 @@ struct ContentView: View {
     private let routeService: any RoutePlanning
     private let roomService: any RoomServicing
 
+    @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding: Bool = false
     @State private var selectedTab: TravelAppTab = .explore
     @State private var pendingInviteCode: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         regionService: any RegionFetching = RegionAPIService(),
@@ -32,6 +34,29 @@ struct ContentView: View {
     }
 
     var body: some View {
+        Group {
+            if hasCompletedOnboarding {
+                mainTabView
+                    .transition(.opacity)
+            } else {
+                OnboardingView {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.45, dampingFraction: 0.82)) {
+                        hasCompletedOnboarding = true
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
+        .onOpenURL { url in
+            if let code = TravelRoom.extractInviteCode(from: url) {
+                hasCompletedOnboarding = true
+                selectedTab = .explore
+                pendingInviteCode = code
+            }
+        }
+    }
+
+    private var mainTabView: some View {
         TabView(selection: $selectedTab) {
             Tab("여행 시작", systemImage: "map.fill", value: TravelAppTab.explore) {
                 NavigationStack {
@@ -41,7 +66,12 @@ struct ContentView: View {
                             routeService: routeService,
                             roomService: roomService
                         ),
-                        pendingInviteCode: $pendingInviteCode
+                        pendingInviteCode: $pendingInviteCode,
+                        onReplayOnboarding: {
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.42, dampingFraction: 0.80)) {
+                                hasCompletedOnboarding = false
+                            }
+                        }
                     )
                 }
             }
@@ -54,12 +84,6 @@ struct ContentView: View {
                         }
                     )
                 }
-            }
-        }
-        .onOpenURL { url in
-            if let code = TravelRoom.extractInviteCode(from: url) {
-                selectedTab = .explore
-                pendingInviteCode = code
             }
         }
     }
