@@ -1,6 +1,5 @@
 from fastapi import APIRouter, HTTPException, Query
 
-from app.data.seed_places_seoul import PLACES_BY_REGION, SEOCHON_BUAMDONG_PLACES
 from app.models.route import (
     Place,
     RouteRecommendRequest,
@@ -8,21 +7,21 @@ from app.models.route import (
     RouteSwapRequest,
     RouteSwapResponse,
 )
+from app.services.place_catalog import get_places_for_region
 from app.services.route_optimizer import recommend_route, swap_place_in_route
 
 router = APIRouter(prefix="/api/routes", tags=["routes"])
 
 
-@router.get("/places", response_model=list[Place], summary="서울 파일럿 권역 시드 장소 조회")
+@router.get("/places", response_model=list[Place], summary="권역 장소 목록 조회 (Supabase DB + 시드 폴백)")
 def list_seed_places(
-    region_slug: str | None = Query(default=None, description="권역 슬러그 (미지정 시 서촌·부암동 12개 반환)")
+    region_slug: str | None = Query(default=None, description="권역 슬러그 (미지정 시 서촌·부암동 반환)")
 ) -> list[Place]:
-    """권역별 시드 장소 목록(cluster, parking_walk_min 포함)을 반환합니다."""
-    if region_slug is None:
-        return SEOCHON_BUAMDONG_PLACES
-    places = PLACES_BY_REGION.get(region_slug)
+    """권역별 장소 목록(Supabase `public.places` 우선 병합, 부족 시 시드 폴백)을 반환합니다."""
+    target_slug = region_slug or "seochon-buamdong"
+    places = get_places_for_region(target_slug)
     if places is None:
-        raise HTTPException(status_code=404, detail=f"Unknown region_slug: {region_slug}")
+        raise HTTPException(status_code=404, detail=f"Unknown region_slug: {target_slug}")
     return places
 
 

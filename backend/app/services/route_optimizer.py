@@ -15,8 +15,13 @@ import math
 import random
 from ortools.constraint_solver import pywrapcp, routing_enums_pb2
 
-from app.data.seed_places_seoul import PLACES_BY_ID, PLACES_BY_REGION
-from app.data.seed_regions import PILOT_SEOUL_REGIONS
+from app.data.seed_places_seoul import PLACES_BY_REGION
+from app.services.place_catalog import (
+    get_ordered_region_slugs,
+    get_place_by_id,
+    get_places_for_region,
+    get_region_by_slug,
+)
 from app.models.route import (
     CoordinatePoint,
     DayRoute,
@@ -128,9 +133,9 @@ def format_minutes(total_minutes: int) -> str:
 
 
 def _region_display_name(region_slug: str) -> str:
-    for region in PILOT_SEOUL_REGIONS:
-        if region.slug == region_slug:
-            return region.name
+    region = get_region_by_slug(region_slug)
+    if region is not None:
+        return region.name
     return "서촌·부암동"
 
 
@@ -244,8 +249,15 @@ def _select_day_places(
     start_min_of_day: int = 10 * 60,
 ) -> tuple[list[Place], tuple[str, str], str | None, str | None]:
     """단일 일차에 배치할 장소(5~6개)와 1차→2차 클러스터 앵커 쌍, 점심/저녁 식당 ID를 선별합니다."""
-    raw_pool = PLACES_BY_REGION.get(region_slug, PLACES_BY_REGION["seochon-buamdong"])
+    raw_pool = get_places_for_region(region_slug) or PLACES_BY_REGION.get(
+        region_slug, PLACES_BY_REGION["seochon-buamdong"]
+    )
     base_pool = _filter_by_transport(raw_pool, transport)
+    if len(base_pool) < 2:
+        # DB 확장 권역에서 주차 가능 장소가 극소수일 때는 해당 권역 전체 풀로 안전 폴백
+        base_pool = list(raw_pool) if len(raw_pool) >= 2 else _filter_by_transport(
+            PLACES_BY_REGION["seochon-buamdong"], transport
+        )
 
     # 제외 요청 장소는 제약 충족이 가능한 범위에서 우선 제외
     excluded = exclude_place_ids or set()
@@ -790,11 +802,12 @@ def _assemble_day_route(
 
 
 def _regions_for_multiday(start_region_slug: str, day_count: int) -> list[str]:
-    """1일차는 선택 권역, 2일차~N일차는 서울 5개 권역 중 겹치지 않는 다른 권역을 순차 배정합니다."""
-    if start_region_slug not in REGION_ORDER:
+    """1일차는 선택 권역, 2일차~N일차는 카탈로그 내 겹치지 않는 다른 권역을 순차 배정합니다."""
+    available_slugs = get_ordered_region_slugs() or list(REGION_ORDER)
+    if start_region_slug not in available_slugs:
         start_region_slug = "seochon-buamdong"
-    start_idx = REGION_ORDER.index(start_region_slug)
-    rotated = REGION_ORDER[start_idx:] + REGION_ORDER[:start_idx]
+    start_idx = available_slugs.index(start_region_slug)
+    rotated = available_slugs[start_idx:] + available_slugs[:start_idx]
     return [rotated[i % len(rotated)] for i in range(day_count)]
 
 
@@ -916,14 +929,20 @@ def swap_place_in_route(req: RouteSwapRequest) -> RouteSwapResponse:
 
     current_places: list[Place] = []
     for pid in req.current_place_ids:
-        place = PLACES_BY_ID.get(pid)
+        place = get_place_by_id(pid)
         if place is None:
             raise ValueError(f"Unknown place_id: {pid}")
         current_places.append(place)
 
     target_place = current_places[req.target_index]
-    region_slug = req.region_slug if req.region_slug in PLACES_BY_REGION else target_place.region_slug
-    region_pool = _filter_by_transport(PLACES_BY_REGION[region_slug], req.transport)
+    resolved_places = get_places_for_region(req.region_slug)
+    if resolved_places is not None:
+        region_slug = req.region_slug
+        raw_region_pool = resolved_places
+    else:
+        region_slug = target_place.region_slug
+        raw_region_pool = get_places_for_region(region_slug) or PLACES_BY_REGION["seochon-buamdong"]
+    region_pool = _filter_by_transport(raw_region_pool, req.transport)
 
     prev_place = current_places[req.target_index - 1] if req.target_index > 0 else None
     next_place = (

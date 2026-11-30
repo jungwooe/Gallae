@@ -1,5 +1,77 @@
 import Foundation
 
+// MARK: - 0. 1화면 1선택 위저드 단계 모델
+
+enum TravelSetupStep: Int, CaseIterable, Identifiable, Hashable, Sendable {
+    case transport = 0
+    case duration = 1
+    case partySize = 2
+    case relationship = 3
+    case destination = 4
+
+    var id: Int { rawValue }
+
+    var stepNumber: Int { rawValue + 1 }
+
+    static var totalCount: Int { allCases.count }
+
+    var remainingCount: Int {
+        max(0, Self.totalCount - stepNumber)
+    }
+
+    var progress: Double {
+        Double(stepNumber) / Double(Self.totalCount)
+    }
+
+    var previous: TravelSetupStep? {
+        TravelSetupStep(rawValue: rawValue - 1)
+    }
+
+    var next: TravelSetupStep? {
+        TravelSetupStep(rawValue: rawValue + 1)
+    }
+
+    var eyebrowLabel: String {
+        switch self {
+        case .transport: "STEP 01 · TRANSPORT"
+        case .duration: "STEP 02 · DURATION"
+        case .partySize: "STEP 03 · PARTY SIZE"
+        case .relationship: "STEP 04 · COMPANION"
+        case .destination: "STEP 05 · DESTINATION"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .transport: "이동수단"
+        case .duration: "기간"
+        case .partySize: "인원"
+        case .relationship: "동행"
+        case .destination: "여행지"
+        }
+    }
+
+    var headline: String {
+        switch self {
+        case .transport: "어떻게 이동할까요?"
+        case .duration: "며칠 동안 떠나볼까요?"
+        case .partySize: "몇 명이서 함께하나요?"
+        case .relationship: "어떤 동행과 함께인가요?"
+        case .destination: "어디로 떠나볼까요?"
+        }
+    }
+
+    var guidance: String {
+        switch self {
+        case .transport: "주 이동 방식에 맞춰 가장 편한 동선과 주차·환승을 설계해 드려요."
+        case .duration: "일정 길이에 맞춰 방문 스팟 수와 미션 페이스를 조절해요."
+        case .partySize: "인원 규모에 어울리는 공간과 동행 추천을 준비할게요."
+        case .relationship: "함께하는 분위기에 딱 맞는 장소와 사진 미션을 골라드려요."
+        case .destination: "실제 여행지 사진 카드를 넘겨보거나 원하는 동네를 직접 입력해 보세요."
+        }
+    }
+}
+
 // MARK: - 1. 이동수단
 
 enum TransportMode: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -71,7 +143,7 @@ enum TripDuration: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    var daysCount: Int {
+    nonisolated var daysCount: Int {
         switch self {
         case .dayTrip: 1
         case .oneNightTwoDays: 2
@@ -109,6 +181,15 @@ enum PartySize: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
+    var subtitle: String {
+        switch self {
+        case .solo: "나만의 속도로 자유롭게"
+        case .duo: "둘이서 알차고 여유롭게"
+        case .smallGroup: "여럿이 함께 즐거운 코스"
+        case .largeGroup: "넉넉한 공간과 단체 활동"
+        }
+    }
+
     var availableRelationships: [CompanionRelationship] {
         switch self {
         case .solo:
@@ -141,7 +222,7 @@ enum CompanionRelationship: String, CaseIterable, Identifiable, Codable, Sendabl
 
     var id: String { rawValue }
 
-    var title: String {
+    nonisolated var title: String {
         switch self {
         case .soloHealing: "혼자 힐링"
         case .soloGourmet: "혼밥·미식"
@@ -198,14 +279,14 @@ enum RegionSelectionMode: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .random: "랜덤 추천"
-        case .manual: "직접 선택"
+        case .manual: "직접 입력"
         }
     }
 
     var iconName: String {
         switch self {
-        case .random: "dice.fill"
-        case .manual: "map.fill"
+        case .random: "sparkles"
+        case .manual: "magnifyingglass"
         }
     }
 }
@@ -323,6 +404,279 @@ nonisolated struct PilotRegion: Identifiable, Codable, Hashable, Sendable {
 nonisolated struct RegionListResponse: Codable, Sendable {
     let count: Int
     let regions: [PilotRegion]
+}
+
+// MARK: - 5. 3D 랜덤 카드 후보 & 목적지 키워드 검색 모델
+
+nonisolated struct DestinationPreviewSpot: Identifiable, Codable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let category: String
+    let signature: String
+    let imageURL: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case category
+        case signature
+        case imageURL = "image_url"
+    }
+
+    var categoryLabel: String {
+        switch category {
+        case "cafe": "카페"
+        case "restaurant": "맛집"
+        default: "명소"
+        }
+    }
+
+    var categoryIconName: String {
+        switch category {
+        case "cafe": "cup.and.saucer.fill"
+        case "restaurant": "fork.knife"
+        default: "building.columns.fill"
+        }
+    }
+}
+
+nonisolated struct DestinationCardCandidate: Identifiable, Codable, Hashable, Sendable {
+    let region: PilotRegion
+    let tagline: String
+    let recommendationReason: String
+    let heroImageURL: String?
+    let accentTheme: String
+    let estimatedSpotCount: Int
+    let estimatedMissionCount: Int
+    let estimatedDurationLabel: String
+    let transportFitLabel: String
+    let previewSpots: [DestinationPreviewSpot]
+    let dataSource: String
+
+    var id: String { region.slug }
+
+    /// 백엔드 또는 오프라인 폴백 모두에서 실제 여행지 사진 URL을 보장
+    var resolvedHeroImageURL: String? {
+        if let heroImageURL, !heroImageURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return heroImageURL
+        }
+        return Self.defaultHeroImageURL(for: region.slug)
+    }
+
+    /// 서울 5개 핵심 파일럿 권역의 한국관광공사 TourAPI 4.0 검증 실제 대표 사진 URL 매핑
+    static func defaultHeroImageURL(for slug: String) -> String? {
+        switch slug {
+        case "seochon-buamdong":
+            "https://tong.visitkorea.or.kr/cms/resource/98/3487598_image2_1.jpg"
+        case "seongsu-seoulforest":
+            "https://tong.visitkorea.or.kr/cms/resource_photo/99/3580599_image2_1.jpg"
+        case "yeonnam-mangwon":
+            "https://tong.visitkorea.or.kr/cms/resource/29/4067529_image2_1.jpg"
+        case "jamsil-songridangil":
+            "https://tong.visitkorea.or.kr/cms/resource_photo/10/2907610_image2_1.jpg"
+        case "ikseon-euljiro":
+            "https://tong.visitkorea.or.kr/cms/resource/54/3497254_image2_1.jpg"
+        default:
+            nil
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case region
+        case tagline
+        case recommendationReason = "recommendation_reason"
+        case heroImageURL = "hero_image_url"
+        case accentTheme = "accent_theme"
+        case estimatedSpotCount = "estimated_spot_count"
+        case estimatedMissionCount = "estimated_mission_count"
+        case estimatedDurationLabel = "estimated_duration_label"
+        case transportFitLabel = "transport_fit_label"
+        case previewSpots = "preview_spots"
+        case dataSource = "data_source"
+    }
+
+    /// 서버 미실행·지연 시에도 3장 3D 플립 UX를 즉시 테스트할 수 있는 오프라인/시드 폴백 빌더
+    static func fallbackCandidate(
+        for region: PilotRegion,
+        transport: TransportMode = .publicTransit,
+        duration: TripDuration = .dayTrip,
+        relationship: CompanionRelationship = .coupleDate
+    ) -> DestinationCardCandidate {
+        let seedPlaces = RoutePlace.seoulSeedPlacesByRegion[region.slug] ?? []
+        var spots: [DestinationPreviewSpot] = []
+        var usedIDs: Set<String> = []
+        for cat in [PlaceCategory.attraction, .cafe, .restaurant] {
+            if let found = seedPlaces.first(where: { $0.category == cat && !usedIDs.contains($0.id) }) {
+                spots.append(
+                    DestinationPreviewSpot(
+                        id: found.id,
+                        name: found.name,
+                        category: found.category.rawValue,
+                        signature: found.signature,
+                        imageURL: nil
+                    )
+                )
+                usedIDs.insert(found.id)
+            }
+        }
+        if spots.isEmpty {
+            spots = [
+                DestinationPreviewSpot(
+                    id: "\(region.slug)-spot-1",
+                    name: "\(region.name) 대표 산책로",
+                    category: "attraction",
+                    signature: region.summary,
+                    imageURL: nil
+                ),
+                DestinationPreviewSpot(
+                    id: "\(region.slug)-spot-2",
+                    name: "\(region.name) 로컬 로스터리 카페",
+                    category: "cafe",
+                    signature: "골목 감성 시그니처 커피 & 디저트",
+                    imageURL: nil
+                ),
+                DestinationPreviewSpot(
+                    id: "\(region.slug)-spot-3",
+                    name: "\(region.name) 시그니처 로컬 식당",
+                    category: "restaurant",
+                    signature: "동행과 함께 즐기기 좋은 대표 메뉴",
+                    imageURL: nil
+                )
+            ]
+        }
+
+        let theme: String
+        let tagline: String
+        switch region.slug {
+        case "seochon-buamdong":
+            theme = "hanokIndigo"
+            tagline = "인왕산 자락 한옥 골목과 미술관 산책"
+        case "seongsu-seoulforest":
+            theme = "forestEmerald"
+            tagline = "감각적인 팝업과 초록빛 서울숲의 하루"
+        case "yeonnam-mangwon":
+            theme = "sunsetCoral"
+            tagline = "경의선숲길 소품샵부터 망원시장 미식까지"
+        case "jamsil-songridangil":
+            theme = "lakeSapphire"
+            tagline = "석촌호수 윤슬과 디저트 골목 감성 코스"
+        case "ikseon-euljiro":
+            theme = "retroAmber"
+            tagline = "레트로 한옥 골목과 힙지로 노포의 반전 매력"
+        default:
+            theme = "hanokIndigo"
+            tagline = region.summary
+        }
+
+        let transportFit: String
+        switch transport {
+        case .car:
+            let carCount = seedPlaces.filter { ($0.parkingWalkMin ?? 99) <= 3 }.count
+            transportFit = "주차 도보 3분 이내 스팟 \(max(carCount, 6))곳 확보"
+        case .walking:
+            transportFit = "도보 산책 최적 · 완만한 골목 코스"
+        case .publicTransit:
+            transportFit = "지하철·버스 환승 최소화 · 핵심 생활권 연계"
+        }
+
+        let durationLabel: String
+        switch duration {
+        case .dayTrip: durationLabel = "약 6~7시간 당일 코스"
+        case .oneNightTwoDays: durationLabel = "1박 2일 주말 코스"
+        case .twoNightsThreeDays: durationLabel = "2박 3일 여유 탐방"
+        case .fourNightsFiveDays: durationLabel = "4박 5일 풀코스 완주"
+        }
+
+        let spotsCount = 5 * duration.daysCount
+        return DestinationCardCandidate(
+            region: region,
+            tagline: tagline,
+            recommendationReason: "\(region.name)의 매력 스팟을 \(relationship.title) 일정에 맞춰 구성했어요",
+            heroImageURL: defaultHeroImageURL(for: region.slug),
+            accentTheme: theme,
+            estimatedSpotCount: spotsCount,
+            estimatedMissionCount: spotsCount,
+            estimatedDurationLabel: durationLabel,
+            transportFitLabel: transportFit,
+            previewSpots: spots,
+            dataSource: "seed_fallback"
+        )
+    }
+
+    static func fallbackDeck(
+        from regions: [PilotRegion] = PilotRegion.fallbackSeedRegions,
+        transport: TransportMode = .publicTransit,
+        duration: TripDuration = .dayTrip,
+        relationship: CompanionRelationship = .coupleDate,
+        excluding excludedSlugs: Set<String> = []
+    ) -> [DestinationCardCandidate] {
+        let source = regions.isEmpty ? PilotRegion.fallbackSeedRegions : regions
+        let preferred = source.filter { !excludedSlugs.contains($0.slug) }.shuffled()
+        let remaining = source.filter { excludedSlugs.contains($0.slug) }.shuffled()
+        let picked = Array((preferred + remaining).prefix(3))
+        return picked.map {
+            fallbackCandidate(
+                for: $0,
+                transport: transport,
+                duration: duration,
+                relationship: relationship
+            )
+        }
+    }
+
+    #if DEBUG
+    /// DEBUG 환경에서 백엔드 오프라인·지연 시에도 3장 카드 플립 UX를 즉시 검증할 수 있는 고정 목업 카드 3종
+    static let debugMockCards: [DestinationCardCandidate] = [
+        fallbackCandidate(
+            for: PilotRegion.fallbackSeedRegions[1],
+            transport: .publicTransit,
+            duration: .dayTrip,
+            relationship: .coupleDate
+        ),
+        fallbackCandidate(
+            for: PilotRegion.fallbackSeedRegions[0],
+            transport: .walking,
+            duration: .dayTrip,
+            relationship: .soloPhotoWalk
+        ),
+        fallbackCandidate(
+            for: PilotRegion.fallbackSeedRegions[2],
+            transport: .publicTransit,
+            duration: .oneNightTwoDays,
+            relationship: .friendsTrip
+        )
+    ]
+    #endif
+}
+
+nonisolated struct RegionSearchResponse: Codable, Sendable {
+    let query: String
+    let matchedCount: Int
+    let matchedRegions: [DestinationCardCandidate]
+    let suggestedKeywords: [String]
+    let message: String?
+
+    enum CodingKeys: String, CodingKey {
+        case query
+        case matchedCount = "matched_count"
+        case matchedRegions = "matched_regions"
+        case suggestedKeywords = "suggested_keywords"
+        case message
+    }
+}
+
+nonisolated struct RandomDestinationCandidatesResponse: Codable, Sendable {
+    let count: Int
+    let variationSeed: Int
+    let dataSource: String
+    let candidates: [DestinationCardCandidate]
+
+    enum CodingKeys: String, CodingKey {
+        case count
+        case variationSeed = "variation_seed"
+        case dataSource = "data_source"
+        case candidates
+    }
 }
 
 // MARK: - 최종 선택 조건 모델

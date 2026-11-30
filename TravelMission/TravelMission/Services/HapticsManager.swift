@@ -106,6 +106,35 @@ final class HapticsManager {
         ])
     }
 
+    /// 3D 랜덤 카드 터치·틸트 시작 시 가벼운 촉감
+    func playCardTouchDown() {
+        playTransientPattern([
+            (time: 0.0, intensity: 0.34, sharpness: 0.68)
+        ])
+    }
+
+    /// 3D 랜덤 카드 탭 → 회전 시작 시 가벼운 임팩트
+    func playCardFlipStart() {
+        playTransientPattern([
+            (time: 0.0, intensity: 0.48, sharpness: 0.78)
+        ])
+    }
+
+    /// 3D 랜덤 카드 180도 회전·확대 완료 시 묵직하고 쫀득한 보상 임팩트
+    func playCardFlipRevealComplete() {
+        playTransientPattern([
+            (time: 0.0, intensity: 0.90, sharpness: 0.48),
+            (time: 0.075, intensity: 0.58, sharpness: 0.84)
+        ])
+    }
+
+    /// 확대된 3D 카드 닫기(원위치 복귀) 시 부드러운 정착 햅틱
+    func playCardFlipDismiss() {
+        playTransientPattern([
+            (time: 0.0, intensity: 0.42, sharpness: 0.56)
+        ])
+    }
+
     // MARK: - Private
 
     private func prepareEngineIfNeeded() {

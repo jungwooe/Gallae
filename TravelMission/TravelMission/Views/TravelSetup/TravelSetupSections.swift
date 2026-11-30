@@ -1,98 +1,114 @@
 import SwiftUI
 
-// MARK: - 상단 헤더 (네이티브 HIG 여백·타이포그래피 위계)
+// MARK: - 위저드 단계별 히어로 헤더 + 이전 선택 요약 칩
 
-struct TravelSetupHeaderView: View {
-    let completedStepCount: Int
-    let totalStepCount: Int
-    let isReadyToStart: Bool
+struct WizardStepHeaderView: View {
+    let step: TravelSetupStep
+    let previousChips: [SelectedWizardChip]
+    let onSelectChip: (TravelSetupStep) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .bottom, spacing: 12) {
-                Text("이동 방식과 동행에 맞춰\n서울 미션 코스를 준비해 드릴게요.")
+        VStack(alignment: .leading, spacing: 12) {
+            if !previousChips.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(previousChips) { chip in
+                            Button {
+                                onSelectChip(chip.step)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: chip.iconName)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                        .accessibilityHidden(true)
+
+                                    Text(chip.label)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(
+                                    Color(.secondarySystemGroupedBackground),
+                                    in: Capsule()
+                                )
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.7)
+                                }
+                            }
+                            .buttonStyle(.tactileSelection)
+                            .accessibilityLabel("\(chip.step.shortLabel): \(chip.label)")
+                            .accessibilityHint("탭하면 이 단계로 돌아가 선택을 수정합니다")
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(step.eyebrowLabel)
+                    .font(.caption.weight(.bold))
+                    .fontDesign(.monospaced)
+                    .foregroundStyle(Color.accentColor)
+
+                Text(step.headline)
+                    .font(.title.weight(.bold))
+                    .fontDesign(.serif)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text(step.guidance)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-
-                Spacer(minLength: 8)
-
-                HStack(spacing: 3) {
-                    Text("\(completedStepCount)")
-                        .contentTransition(.numericText())
-                    Text("/")
-                        .foregroundStyle(.tertiary)
-                    Text("\(totalStepCount)")
-                        .foregroundStyle(.secondary)
-                }
-                .font(.footnote.weight(.semibold))
-                .fontDesign(.rounded)
-                .monospacedDigit()
-                .foregroundStyle(isReadyToStart ? Color.accentColor : .primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    Color(.secondarySystemGroupedBackground),
-                    in: Capsule()
-                )
-                .accessibilityLabel("총 \(totalStepCount)개 항목 중 \(completedStepCount)개 선택 완료")
             }
-
-            HStack(spacing: 6) {
-                ForEach(0..<totalStepCount, id: \.self) { index in
-                    Capsule()
-                        .fill(
-                            index < completedStepCount
-                                ? Color.accentColor
-                                : Color(.tertiarySystemFill)
-                        )
-                        .frame(height: 3.5)
-                }
-            }
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 0.78),
-                value: completedStepCount
-            )
-            .accessibilityHidden(true)
         }
-        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-// MARK: - 1. 이동수단 선택 섹션
+// MARK: - 1단계: 이동수단 선택 (1화면 1선택 대형 카드)
 
-struct TransportSectionView: View {
+struct TransportStepView: View {
     let selectedTransport: TransportMode?
     let onSelect: (TransportMode) -> Void
 
-    @ScaledMetric(relativeTo: .body) private var iconCircleSize: CGFloat = 42
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .title3) private var iconCircleSize: CGFloat = 56
 
     var body: some View {
-        SetupSectionContainer(
-            title: "이동수단",
-            subtitle: "주 이동 방식에 맞춰 동선을 최적화합니다",
-            isCompleted: selectedTransport != nil
-        ) {
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
-                spacing: 10
-            ) {
-                ForEach(TransportMode.allCases) { mode in
-                    TransportOptionTile(
-                        mode: mode,
-                        isSelected: selectedTransport == mode,
-                        iconCircleSize: iconCircleSize,
-                        action: { onSelect(mode) }
-                    )
-                }
+        VStack(spacing: 14) {
+            ForEach(Array(TransportMode.allCases.enumerated()), id: \.element.id) { index, mode in
+                let isSelected = selectedTransport == mode
+                TransportWizardCard(
+                    mode: mode,
+                    isSelected: isSelected,
+                    iconCircleSize: iconCircleSize,
+                    action: { onSelect(mode) }
+                )
+                .opacity(appeared || reduceMotion ? 1 : 0)
+                .offset(y: appeared || reduceMotion ? 0 : 16)
+                .animation(
+                    reduceMotion
+                        ? .easeOut(duration: 0.12)
+                        : .spring(response: 0.44, dampingFraction: 0.80)
+                            .delay(Double(index) * 0.05),
+                    value: appeared
+                )
             }
+        }
+        .onAppear {
+            appeared = true
         }
     }
 }
 
-private struct TransportOptionTile: View {
+private struct TransportWizardCard: View {
     let mode: TransportMode
     let isSelected: Bool
     let iconCircleSize: CGFloat
@@ -100,681 +116,582 @@ private struct TransportOptionTile: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 10) {
+            HStack(spacing: 16) {
                 Image(systemName: mode.iconName)
-                    .font(.title3.weight(.semibold))
+                    .font(.title2.weight(.semibold))
                     .symbolRenderingMode(.hierarchical)
                     .symbolEffect(.bounce, value: isSelected)
                     .foregroundStyle(isSelected ? .white : Color.accentColor)
                     .frame(width: iconCircleSize, height: iconCircleSize)
                     .background(
                         isSelected ? Color.accentColor : Color.accentColor.opacity(0.12),
-                        in: Circle()
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
                     )
                     .accessibilityHidden(true)
 
-                VStack(spacing: 2) {
+                VStack(alignment: .leading, spacing: 5) {
                     Text(mode.title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.title3.weight(.bold))
                         .foregroundStyle(isSelected ? Color.accentColor : .primary)
 
                     Text(mode.subtitle)
-                        .font(.caption2)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "chevron.right")
+                    .font(isSelected ? .title3 : .subheadline.weight(.semibold))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color(.tertiaryLabel))
+                    .accessibilityHidden(true)
             }
-            .frame(maxWidth: .infinity, minHeight: 110)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 22)
+            .frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
             .background(
-                isSelected ? Color.accentColor.opacity(0.12) : Color(.tertiarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                wizardCardBackground(isSelected: isSelected)
             )
+            .overlay {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor.opacity(0.55) : Color(.separator).opacity(0.22),
+                        lineWidth: isSelected ? 1.8 : 0.8
+                    )
+            }
         }
         .buttonStyle(.tactileSelection)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint("탭하면 자동으로 다음 단계로 이동합니다")
     }
 }
 
-// MARK: - 2. 여행 기간 선택 섹션
+// MARK: - 2단계: 여행 기간 선택 (대형 2×2 카드)
 
-struct DurationSectionView: View {
+struct DurationStepView: View {
     let selectedDuration: TripDuration?
     let onSelect: (TripDuration) -> Void
 
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 14),
+        GridItem(.flexible(), spacing: 14)
+    ]
+
     var body: some View {
-        SetupSectionContainer(
-            title: "여행 기간",
-            subtitle: "일정에 맞춰 미션 개수와 페이스를 조절합니다",
-            isCompleted: selectedDuration != nil
-        ) {
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                spacing: 10
-            ) {
-                ForEach(TripDuration.allCases) { duration in
-                    DurationOptionTile(
-                        duration: duration,
-                        isSelected: selectedDuration == duration,
-                        action: { onSelect(duration) }
-                    )
-                }
+        LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(Array(TripDuration.allCases.enumerated()), id: \.element.id) { index, duration in
+                let isSelected = selectedDuration == duration
+                DurationWizardCard(
+                    duration: duration,
+                    isSelected: isSelected,
+                    action: { onSelect(duration) }
+                )
+                .opacity(appeared || reduceMotion ? 1 : 0)
+                .offset(y: appeared || reduceMotion ? 0 : 16)
+                .animation(
+                    reduceMotion
+                        ? .easeOut(duration: 0.12)
+                        : .spring(response: 0.44, dampingFraction: 0.80)
+                            .delay(Double(index) * 0.045),
+                    value: appeared
+                )
             }
+        }
+        .onAppear {
+            appeared = true
         }
     }
 }
 
-private struct DurationOptionTile: View {
+private struct DurationWizardCard: View {
     let duration: TripDuration
     let isSelected: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(duration.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isSelected ? Color.accentColor : .primary)
-
-                    Text(duration.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.body)
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color(.quaternaryLabel))
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .background(
-                isSelected ? Color.accentColor.opacity(0.12) : Color(.tertiarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
-        }
-        .buttonStyle(.tactileSelection)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-// MARK: - 3. 인원 및 동행 관계 선택 섹션 (스프링 물리 동적 확장)
-
-struct PartyRelationshipSectionView: View {
-    let selectedPartySize: PartySize?
-    let selectedRelationship: CompanionRelationship?
-    let availableRelationships: [CompanionRelationship]
-    let onSelectPartySize: (PartySize) -> Void
-    let onSelectRelationship: (CompanionRelationship) -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        SetupSectionContainer(
-            title: "인원 및 동행",
-            subtitle: "인원을 선택하면 어울리는 동행 관계가 나타납니다",
-            isCompleted: selectedPartySize != nil && selectedRelationship != nil
-        ) {
-            VStack(alignment: .leading, spacing: 14) {
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
-                    spacing: 8
-                ) {
-                    ForEach(PartySize.allCases) { size in
-                        PartySizeTile(
-                            size: size,
-                            isSelected: selectedPartySize == size,
-                            action: { onSelectPartySize(size) }
-                        )
-                    }
-                }
-
-                if let partySize = selectedPartySize {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Rectangle()
-                            .fill(Color(.separator).opacity(0.45))
-                            .frame(height: 0.5)
-
-                        Text("\(partySize.title) 동행 관계")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 2)
-
-                        VStack(spacing: 8) {
-                            ForEach(Array(availableRelationships.enumerated()), id: \.element.id) { index, relationship in
-                                RelationshipOptionRow(
-                                    relationship: relationship,
-                                    isSelected: selectedRelationship == relationship,
-                                    action: { onSelectRelationship(relationship) }
-                                )
-                                .transition(
-                                    reduceMotion
-                                        ? .opacity
-                                        : .asymmetric(
-                                            insertion: .move(edge: .top)
-                                                .combined(with: .opacity)
-                                                .animation(
-                                                    .spring(response: 0.36, dampingFraction: 0.76)
-                                                        .delay(Double(index) * 0.035)
-                                                ),
-                                            removal: .opacity
-                                        )
-                                )
-                            }
-                        }
-                    }
-                    .id(partySize.id)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .asymmetric(
-                                insertion: .move(edge: .top).combined(with: .opacity),
-                                removal: .opacity
-                            )
-                    )
-                } else {
-                    Text("인원수를 먼저 선택해 주세요.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .center) {
+                    Text(duration.shortCode)
+                        .font(.caption.weight(.bold))
+                        .fontDesign(.monospaced)
+                        .foregroundStyle(isSelected ? .white : Color.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
                         .background(
-                            Color(.tertiarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            isSelected ? Color.accentColor : Color.accentColor.opacity(0.12),
+                            in: Capsule()
                         )
-                }
-            }
-        }
-    }
-}
 
-private struct PartySizeTile: View {
-    let size: PartySize
-    let isSelected: Bool
-    let action: () -> Void
+                    Spacer(minLength: 4)
 
-    @ScaledMetric(relativeTo: .footnote) private var iconSize: CGFloat = 32
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: size.iconName)
-                    .font(.footnote.weight(.semibold))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(isSelected ? .white : Color.accentColor)
-                    .frame(width: iconSize, height: iconSize)
-                    .background(
-                        isSelected ? Color.accentColor : Color.accentColor.opacity(0.12),
-                        in: Circle()
-                    )
-                    .accessibilityHidden(true)
-
-                Text(size.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isSelected ? Color.accentColor : .primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .padding(.horizontal, 4)
-            .background(
-                isSelected ? Color.accentColor.opacity(0.12) : Color(.tertiarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
-        }
-        .buttonStyle(.tactileSelection)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct RelationshipOptionRow: View {
-    let relationship: CompanionRelationship
-    let isSelected: Bool
-    let action: () -> Void
-
-    @ScaledMetric(relativeTo: .subheadline) private var iconBoxSize: CGFloat = 34
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: relationship.iconName)
-                    .font(.subheadline.weight(.semibold))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(isSelected ? .white : Color.accentColor)
-                    .frame(width: iconBoxSize, height: iconBoxSize)
-                    .background(
-                        isSelected ? Color.accentColor : Color.accentColor.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(relationship.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isSelected ? Color.accentColor : .primary)
-
-                    Text(relationship.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .symbolRenderingMode(.hierarchical)
+                        .symbolEffect(.bounce, value: isSelected)
+                        .foregroundStyle(isSelected ? Color.accentColor : Color(.quaternaryLabel))
+                        .accessibilityHidden(true)
                 }
 
                 Spacer(minLength: 8)
 
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.body)
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color(.quaternaryLabel))
-                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(duration.title)
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                        .minimumScaleFactor(0.85)
+                        .lineLimit(1)
+
+                    Text(duration.subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(18)
+            .frame(maxWidth: .infinity, minHeight: 152, alignment: .leading)
             .background(
-                isSelected ? Color.accentColor.opacity(0.12) : Color(.tertiarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                wizardCardBackground(isSelected: isSelected)
             )
+            .overlay {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor.opacity(0.55) : Color(.separator).opacity(0.22),
+                        lineWidth: isSelected ? 1.8 : 0.8
+                    )
+            }
         }
         .buttonStyle(.tactileSelection)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint("탭하면 자동으로 다음 단계로 이동합니다")
     }
 }
 
-// MARK: - 4. 서울 5개 권역 선택 섹션
+// MARK: - 3단계: 여행 인원 선택 (대형 2×2 카드)
 
-struct RegionSectionView: View {
-    let mode: RegionSelectionMode
-    let regions: [PilotRegion]
-    let selectedRegion: PilotRegion?
-    let dataSourceState: RegionDataSourceState
-    let randomRollCount: Int
-    let onSelectMode: (RegionSelectionMode) -> Void
-    let onPickRandom: () -> Void
-    let onSelectRegion: (PilotRegion) -> Void
-    let onRefresh: () -> Void
+struct PartySizeStepView: View {
+    let selectedPartySize: PartySize?
+    let onSelect: (PartySize) -> Void
 
-    @Namespace private var modeSegmentNamespace
+    @State private var appeared = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .title3) private var iconCircleSize: CGFloat = 52
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 14),
+        GridItem(.flexible(), spacing: 14)
+    ]
 
     var body: some View {
-        SetupSectionContainer(
-            title: "서울 권역",
-            subtitle: "5개 파일럿 권역 중 랜덤 추천받거나 직접 선택하세요",
-            isCompleted: selectedRegion != nil
-        ) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 4) {
-                    ForEach(RegionSelectionMode.allCases) { item in
-                        let isSelected = mode == item
-                        Button {
-                            onSelectMode(item)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: item.iconName)
-                                    .font(.caption.weight(.semibold))
-                                    .accessibilityHidden(true)
-                                Text(item.title)
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .foregroundStyle(isSelected ? .primary : .secondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background {
-                                if isSelected {
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(Color(.secondarySystemGroupedBackground))
-                                        .matchedGeometryEffect(id: "regionModeThumb", in: modeSegmentNamespace)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    }
-                }
-                .padding(4)
-                .background(
-                    Color(.tertiarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+        LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(Array(PartySize.allCases.enumerated()), id: \.element.id) { index, size in
+                let isSelected = selectedPartySize == size
+                PartySizeWizardCard(
+                    size: size,
+                    isSelected: isSelected,
+                    iconCircleSize: iconCircleSize,
+                    action: { onSelect(size) }
                 )
-
-                if mode == .random {
-                    randomModeView
-                } else {
-                    manualModeView
-                }
-
-                apiStatusRow
-            }
-        }
-    }
-
-    private var randomModeView: some View {
-        VStack(spacing: 12) {
-            Button(action: onPickRandom) {
-                HStack(spacing: 12) {
-                    Image(systemName: "dice.fill")
-                        .font(.title3)
-                        .symbolEffect(.bounce, value: randomRollCount)
-                        .accessibilityHidden(true)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(selectedRegion == nil ? "서울 5개 권역 랜덤 추천받기" : "다른 권역 다시 추천받기")
-                            .font(.subheadline.weight(.bold))
-
-                        Text("서촌·성수·연남·잠실·익선동 중 무작위 선정")
-                            .font(.caption2)
-                            .opacity(0.86)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    Image(systemName: "shuffle")
-                        .font(.subheadline.weight(.semibold))
-                        .accessibilityHidden(true)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity)
-                .background(
-                    Color.accentColor,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .opacity(appeared || reduceMotion ? 1 : 0)
+                .offset(y: appeared || reduceMotion ? 0 : 16)
+                .animation(
+                    reduceMotion
+                        ? .easeOut(duration: 0.12)
+                        : .spring(response: 0.44, dampingFraction: 0.80)
+                            .delay(Double(index) * 0.045),
+                    value: appeared
                 )
             }
-            .buttonStyle(.tactileSelection)
-
-            if let region = selectedRegion {
-                RecommendedRegionPanel(region: region)
-                    .id(region.id)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .asymmetric(
-                                insertion: .scale(scale: 0.96).combined(with: .opacity),
-                                removal: .opacity
-                            )
-                    )
-            }
         }
-    }
-
-    private var manualModeView: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(regions.enumerated()), id: \.element.id) { index, region in
-                ManualRegionRow(
-                    region: region,
-                    isSelected: selectedRegion?.id == region.id,
-                    action: { onSelectRegion(region) }
-                )
-
-                if index < regions.count - 1 {
-                    Rectangle()
-                        .fill(Color(.separator).opacity(0.4))
-                        .frame(height: 0.5)
-                        .padding(.leading, 58)
-                }
-            }
-        }
-        .background(
-            Color(.tertiarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-        .compositingGroup()
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private var apiStatusRow: some View {
-        HStack(spacing: 6) {
-            switch dataSourceState {
-            case .loading:
-                ProgressView()
-                    .controlSize(.mini)
-                Text("권역 데이터 불러오는 중...")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            case .liveAPI:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.green)
-                    .accessibilityHidden(true)
-                Text("로컬 백엔드(`/api/v1/regions`) 연동됨")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            case .fallbackSeed, .idle:
-                Image(systemName: "server.rack")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Text("서울 5개 시드 권역 · 로컬 API 연동 준비됨")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 8)
-
-            Button(action: onRefresh) {
-                Label("새로고침", systemImage: "arrow.clockwise")
-                    .labelStyle(.iconOnly)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-            }
-            .buttonStyle(.plain)
-            .disabled(dataSourceState == .loading)
+        .onAppear {
+            appeared = true
         }
     }
 }
 
-private struct RecommendedRegionPanel: View {
-    let region: PilotRegion
-
-    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 38
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Image(systemName: region.iconName)
-                    .font(.body.weight(.semibold))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: iconSize, height: iconSize)
-                    .background(
-                        Color.accentColor.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("추천 권역")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-
-                    Text(region.name)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                }
-
-                Spacer(minLength: 4)
-
-                Text(region.districtSummary)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Text(region.summary)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            RegionTagStrip(tags: region.tags)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            Color(.tertiarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(Color.accentColor)
-                .frame(width: 3)
-        }
-        .compositingGroup()
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct ManualRegionRow: View {
-    let region: PilotRegion
+private struct PartySizeWizardCard: View {
+    let size: PartySize
     let isSelected: Bool
+    let iconCircleSize: CGFloat
     let action: () -> Void
-
-    @ScaledMetric(relativeTo: .subheadline) private var iconSize: CGFloat = 34
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 12) {
-                    Image(systemName: region.iconName)
-                        .font(.subheadline.weight(.semibold))
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top) {
+                    Image(systemName: size.iconName)
+                        .font(.title3.weight(.semibold))
                         .symbolRenderingMode(.hierarchical)
+                        .symbolEffect(.bounce, value: isSelected)
                         .foregroundStyle(isSelected ? .white : Color.accentColor)
-                        .frame(width: iconSize, height: iconSize)
+                        .frame(width: iconCircleSize, height: iconCircleSize)
                         .background(
                             isSelected ? Color.accentColor : Color.accentColor.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            in: Circle()
                         )
                         .accessibilityHidden(true)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(region.name)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? Color.accentColor : .primary)
-
-                        Text(region.districtSummary)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 4)
 
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.body)
+                        .font(.title3)
                         .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(isSelected ? Color.accentColor : Color(.quaternaryLabel))
                         .accessibilityHidden(true)
                 }
 
-                Text(region.summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.leading)
-                    .padding(.leading, iconSize + 12)
+                Spacer(minLength: 6)
 
-                RegionTagStrip(tags: region.tags)
-                    .padding(.leading, iconSize + 12)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(size.title)
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                        .lineLimit(1)
+
+                    Text(size.subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 12)
-            .background(isSelected ? Color.accentColor.opacity(0.08) : .clear)
+            .padding(18)
+            .frame(maxWidth: .infinity, minHeight: 158, alignment: .leading)
+            .background(
+                wizardCardBackground(isSelected: isSelected)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor.opacity(0.55) : Color(.separator).opacity(0.22),
+                        lineWidth: isSelected ? 1.8 : 0.8
+                    )
+            }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactileSelection)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint("탭하면 동행 관계 선택 단계로 자동 이동합니다")
     }
 }
 
-private struct RegionTagStrip: View {
-    let tags: [String]
+// MARK: - 4단계: 동행 관계 선택 (선택한 인원에 맞춘 대형 카드)
+
+struct RelationshipStepView: View {
+    let partySize: PartySize
+    let selectedRelationship: CompanionRelationship?
+    let availableRelationships: [CompanionRelationship]
+    let onSelect: (CompanionRelationship) -> Void
+
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .title3) private var iconBoxSize: CGFloat = 54
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 6) {
-                ForEach(tags, id: \.self) { tag in
-                    Text("#\(tag)")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            Color(.secondarySystemGroupedBackground),
-                            in: Capsule()
-                        )
-                }
+                Image(systemName: partySize.iconName)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+                Text("\(partySize.title) 맞춤 동행 스타일")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.accentColor)
             }
-        }
-    }
-}
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.accentColor.opacity(0.11), in: Capsule())
 
-// MARK: - 하단 고정 CTA 바
-
-struct TravelSetupBottomBar: View {
-    let summaryText: String?
-    let completedStepCount: Int
-    let totalStepCount: Int
-    let isReadyToStart: Bool
-    let isLoading: Bool
-    let onSubmit: () -> Void
-
-    var body: some View {
-        VStack(spacing: 10) {
-            if let summaryText {
-                Text(summaryText)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 680)
-            }
-
-            Button(action: onSubmit) {
-                HStack(spacing: 8) {
-                    if isLoading {
-                        ProgressView()
-                            .tint(.white)
-                            .controlSize(.small)
-                        Text("최적 동선 계산 중...")
-                            .font(.headline)
-                    } else {
-                        Text(
-                            isReadyToStart
-                                ? "AI 동선 추천받기"
-                                : "조건을 모두 선택해 주세요 (\(completedStepCount)/\(totalStepCount))"
-                        )
-                        .font(.headline)
-
-                        if isReadyToStart {
-                            Image(systemName: "arrow.right")
-                                .font(.subheadline.weight(.semibold))
-                                .accessibilityHidden(true)
-                        }
-                    }
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: 680)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 15)
-                .background(
-                    isReadyToStart ? Color.accentColor : Color(.quaternaryLabel),
-                    in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+            ForEach(Array(availableRelationships.enumerated()), id: \.element.id) { index, relationship in
+                let isSelected = selectedRelationship == relationship
+                RelationshipWizardCard(
+                    relationship: relationship,
+                    isSelected: isSelected,
+                    iconBoxSize: iconBoxSize,
+                    action: { onSelect(relationship) }
+                )
+                .opacity(appeared || reduceMotion ? 1 : 0)
+                .offset(y: appeared || reduceMotion ? 0 : 16)
+                .animation(
+                    reduceMotion
+                        ? .easeOut(duration: 0.12)
+                        : .spring(response: 0.44, dampingFraction: 0.80)
+                            .delay(Double(index) * 0.05),
+                    value: appeared
                 )
             }
-            .buttonStyle(.tactileSelection)
-            .disabled(!isReadyToStart || isLoading)
         }
-        .padding(.horizontal, 16)
+        .onAppear {
+            appeared = true
+        }
+    }
+}
+
+private struct RelationshipWizardCard: View {
+    let relationship: CompanionRelationship
+    let isSelected: Bool
+    let iconBoxSize: CGFloat
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                Image(systemName: relationship.iconName)
+                    .font(.title3.weight(.semibold))
+                    .symbolRenderingMode(.hierarchical)
+                    .symbolEffect(.bounce, value: isSelected)
+                    .foregroundStyle(isSelected ? .white : Color.accentColor)
+                    .frame(width: iconBoxSize, height: iconBoxSize)
+                    .background(
+                        isSelected ? Color.accentColor : Color.accentColor.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(relationship.title)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(isSelected ? Color.accentColor : .primary)
+
+                    Text(relationship.subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "chevron.right")
+                    .font(isSelected ? .title3 : .subheadline.weight(.semibold))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color(.tertiaryLabel))
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity, minHeight: 100, alignment: .leading)
+            .background(
+                wizardCardBackground(isSelected: isSelected)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor.opacity(0.55) : Color(.separator).opacity(0.22),
+                        lineWidth: isSelected ? 1.8 : 0.8
+                    )
+            }
+        }
+        .buttonStyle(.tactileSelection)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint("탭하면 여행지 선택 단계로 자동 이동합니다")
+    }
+}
+
+// MARK: - 공통 위저드 카드 배경 헬퍼
+
+private func wizardCardBackground(isSelected: Bool) -> some View {
+    RoundedRectangle(cornerRadius: 22, style: .continuous)
+        .fill(Color(.secondarySystemGroupedBackground))
+        .overlay {
+            if isSelected {
+                LinearGradient(
+                    colors: [
+                        Color.accentColor.opacity(0.14),
+                        Color.accentColor.opacity(0.05)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            }
+        }
+}
+
+// MARK: - 하단 위저드 네비게이션 바 (진행률 게이지 + 뒤로가기 + 조건부 확인 CTA)
+
+struct TravelSetupWizardBottomBar: View {
+    let currentStep: TravelSetupStep
+    let canGoBack: Bool
+    let canAdvanceExistingSelection: Bool
+    let showsConfirmButton: Bool
+    let isConfirmEnabled: Bool
+    let confirmButtonTitle: String
+    let isLoadingRoute: Bool
+    let onBack: () -> Void
+    let onNext: () -> Void
+    let onConfirm: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var remainingLabel: String {
+        if currentStep.remainingCount == 0 {
+            return isConfirmEnabled ? "준비 완료" : "마지막 선택"
+        }
+        return "\(currentStep.remainingCount)개 남음"
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            // 진행률 게이지 + 남은 단계 표시
+            VStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+
+                        Text(remainingLabel)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(currentStep.remainingCount == 0 ? Color.accentColor : .secondary)
+                            .contentTransition(.numericText())
+                    }
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 3) {
+                        Text("\(currentStep.stepNumber)")
+                            .contentTransition(.numericText())
+                            .foregroundStyle(.primary)
+                        Text("/")
+                            .foregroundStyle(.tertiary)
+                        Text("\(TravelSetupStep.totalCount)")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.footnote.weight(.bold))
+                    .fontDesign(.rounded)
+                    .monospacedDigit()
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("총 \(TravelSetupStep.totalCount)단계 중 \(currentStep.stepNumber)단계, \(remainingLabel)")
+
+                GeometryReader { geo in
+                    let fillWidth = max(12, geo.size.width * currentStep.progress)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color(.tertiarySystemFill))
+                            .frame(height: 6)
+
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.accentColor, Color.accentColor.opacity(0.76)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: fillWidth, height: 6)
+                            .animation(
+                                reduceMotion
+                                    ? .easeOut(duration: 0.16)
+                                    : .spring(response: 0.45, dampingFraction: 0.78),
+                                value: currentStep
+                            )
+                    }
+                }
+                .frame(height: 6)
+                .accessibilityHidden(true)
+            }
+            .frame(maxWidth: 680)
+
+            // 뒤로가기 및 조건부 확인(직접 입력/선택 완료) 버튼 행
+            if canGoBack || showsConfirmButton || canAdvanceExistingSelection {
+                HStack(spacing: 10) {
+                    if canGoBack {
+                        Button(action: onBack) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.left")
+                                    .font(.subheadline.weight(.bold))
+                                    .accessibilityHidden(true)
+                                Text("뒤로가기")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 50)
+                            .background(
+                                Color(.secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                    .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.8)
+                            }
+                        }
+                        .buttonStyle(.tactileSelection)
+                        .disabled(isLoadingRoute)
+                        .accessibilityLabel("이전 단계로 뒤로가기")
+                    }
+
+                    if showsConfirmButton {
+                        Button(action: onConfirm) {
+                            HStack(spacing: 8) {
+                                if isLoadingRoute {
+                                    ProgressView()
+                                        .tint(.white)
+                                        .controlSize(.small)
+                                    Text("최적 동선 계산 중...")
+                                        .font(.headline)
+                                } else {
+                                    Text(confirmButtonTitle)
+                                        .font(.headline)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                    if isConfirmEnabled {
+                                        Image(systemName: "arrow.right")
+                                            .font(.subheadline.weight(.bold))
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .padding(.horizontal, 14)
+                            .background(
+                                isConfirmEnabled ? Color.accentColor : Color(.quaternaryLabel),
+                                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.tactileSelection)
+                        .disabled(!isConfirmEnabled || isLoadingRoute)
+                    } else if canAdvanceExistingSelection {
+                        Spacer(minLength: 4)
+
+                        Button(action: onNext) {
+                            HStack(spacing: 5) {
+                                Text("다음")
+                                    .font(.subheadline.weight(.bold))
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.bold))
+                                    .accessibilityHidden(true)
+                            }
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 18)
+                            .frame(minHeight: 50)
+                            .background(
+                                Color.accentColor.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.tactileSelection)
+                        .accessibilityLabel("기존 선택 유지하고 다음 단계로 이동")
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                }
+                .frame(maxWidth: 680)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 18)
         .padding(.top, 12)
         .padding(.bottom, 10)
         .background(.ultraThinMaterial)
@@ -783,6 +700,10 @@ struct TravelSetupBottomBar: View {
                 .fill(Color(.separator).opacity(0.45))
                 .frame(height: 0.5)
         }
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.36, dampingFraction: 0.78),
+            value: currentStep
+        )
     }
 }
 

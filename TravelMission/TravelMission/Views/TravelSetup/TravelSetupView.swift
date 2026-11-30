@@ -5,9 +5,18 @@ private struct JoinRoomSheetRequest: Identifiable {
     let prefilledCode: String?
 }
 
+private struct FocusedCardPresentation: Identifiable {
+    let candidate: DestinationCardCandidate
+    let cardIndex: Int
+
+    var id: String { candidate.id }
+}
+
 struct TravelSetupView: View {
     @State private var viewModel: TravelSetupViewModel
     @State private var joinSheetRequest: JoinRoomSheetRequest?
+    @State private var focusedCard: FocusedCardPresentation?
+    @State private var autoAdvanceTask: Task<Void, Never>?
     @Binding var pendingInviteCode: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -22,146 +31,136 @@ struct TravelSetupView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                // 최상단 진행 중인 여행 자동 복원 배너 (앱 재실행 시 탭 한 번으로 미션 보드 복귀)
-                if let activeRoom = viewModel.activeRoom {
-                    ResumeActiveTripBanner(
-                        record: activeRoom,
-                        isResuming: viewModel.isResumingActiveRoom,
-                        onResume: {
-                            haptics.playSuccessConfirm()
-                            Task {
-                                await viewModel.resumeActiveRoom()
+        ZStack {
+            Color(.systemGroupedBackground)
+                .ignoresSafeArea()
+
+            GeometryReader { geo in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 22) {
+                        // 진행 중인 여행 자동 복원 배너 (1단계 최상단 노출)
+                        if viewModel.currentStep == .transport, let activeRoom = viewModel.activeRoom {
+                            ResumeActiveTripBanner(
+                                record: activeRoom,
+                                isResuming: viewModel.isResumingActiveRoom,
+                                onResume: {
+                                    haptics.playSuccessConfirm()
+                                    Task {
+                                        await viewModel.resumeActiveRoom()
+                                    }
+                                }
+                            )
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .move(edge: .top).combined(with: .opacity)
+                            )
+                        }
+
+                        // 단계별 질문 헤더 + 이전 선택 요약 칩
+                        WizardStepHeaderView(
+                            step: viewModel.currentStep,
+                            previousChips: viewModel.previousStepChips,
+                            onSelectChip: { targetStep in
+                                cancelPendingAutoAdvance()
+                                haptics.playSelectionTick()
+                                withAnimation(stepTransitionAnimation) {
+                                    viewModel.moveToStep(targetStep)
+                                }
                             }
+                        )
+
+                        // 1화면 1선택 본문 영역 (방향성 슬라이드 전환)
+                        currentStepContent(viewportHeight: geo.size.height)
+                            .id(viewModel.currentStep)
+                            .transition(stepTransition)
+
+                        // 1단계 하단: 동행자 초대 코드 합류 진입 카드
+                        if viewModel.currentStep == .transport {
+                            JoinRoomEntryBannerButton {
+                                cancelPendingAutoAdvance()
+                                haptics.playSelectionTick()
+                                joinSheetRequest = JoinRoomSheetRequest(prefilledCode: nil)
+                            }
+                            .padding(.top, 6)
                         }
-                    )
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .move(edge: .top).combined(with: .opacity)
-                    )
+                    }
+                    .frame(maxWidth: 680)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
+                    .padding(.bottom, 28)
+                    .animation(drawerAnimation, value: viewModel.activeRoom)
                 }
-
-                // 상단 동행자 방 합류 진입 카드 버튼 ([초대 코드로 방 입장하기])
-                JoinRoomEntryBannerButton {
-                    haptics.playSelectionTick()
-                    joinSheetRequest = JoinRoomSheetRequest(prefilledCode: nil)
-                }
-
-                TravelSetupHeaderView(
-                    completedStepCount: viewModel.completedStepCount,
-                    totalStepCount: viewModel.totalStepCount,
-                    isReadyToStart: viewModel.isReadyToStart
-                )
-
-                TransportSectionView(
-                    selectedTransport: viewModel.selectedTransport,
-                    onSelect: { mode in
-                        haptics.playSelectionTick()
-                        withAnimation(selectionAnimation) {
-                            viewModel.selectedTransport = mode
-                        }
-                    }
-                )
-
-                DurationSectionView(
-                    selectedDuration: viewModel.selectedDuration,
-                    onSelect: { duration in
-                        haptics.playSelectionTick()
-                        withAnimation(selectionAnimation) {
-                            viewModel.selectedDuration = duration
-                        }
-                    }
-                )
-
-                PartyRelationshipSectionView(
-                    selectedPartySize: viewModel.selectedPartySize,
-                    selectedRelationship: viewModel.selectedRelationship,
-                    availableRelationships: viewModel.availableRelationships,
-                    onSelectPartySize: { size in
-                        haptics.playDrawerExpand()
-                        withAnimation(drawerAnimation) {
-                            viewModel.selectedPartySize = size
-                        }
-                    },
-                    onSelectRelationship: { relationship in
-                        haptics.playSelectionTick()
-                        withAnimation(selectionAnimation) {
-                            viewModel.selectedRelationship = relationship
-                        }
-                    }
-                )
-
-                RegionSectionView(
-                    mode: viewModel.regionSelectionMode,
-                    regions: viewModel.regions,
-                    selectedRegion: viewModel.selectedRegion,
-                    dataSourceState: viewModel.dataSourceState,
-                    randomRollCount: viewModel.randomRollCount,
-                    onSelectMode: { mode in
-                        haptics.playSelectionTick()
-                        withAnimation(selectionAnimation) {
-                            viewModel.selectRegionMode(mode)
-                        }
-                    },
-                    onPickRandom: {
-                        haptics.playRandomRoll()
-                        withAnimation(drawerAnimation) {
-                            viewModel.pickRandomRegion()
-                        }
-                    },
-                    onSelectRegion: { region in
-                        haptics.playSelectionTick()
-                        withAnimation(selectionAnimation) {
-                            viewModel.selectedRegion = region
-                        }
-                    },
-                    onRefresh: {
-                        haptics.playSelectionTick()
+                .clipped()
+            }
+            .safeAreaInset(edge: .bottom) {
+                TravelSetupWizardBottomBar(
+                    currentStep: viewModel.currentStep,
+                    canGoBack: viewModel.canGoBack,
+                    canAdvanceExistingSelection: viewModel.currentStep != .destination && viewModel.hasSelectionForCurrentStep,
+                    showsConfirmButton: showsConfirmButtonInBottomBar,
+                    isConfirmEnabled: viewModel.isReadyToStart,
+                    confirmButtonTitle: confirmButtonTitle,
+                    isLoadingRoute: viewModel.isRecommendingRoute,
+                    onBack: handleGoBack,
+                    onNext: handleManualAdvance,
+                    onConfirm: {
+                        haptics.playSuccessConfirm()
                         Task {
-                            await viewModel.refreshRegions()
+                            await viewModel.requestRecommendedRoute()
                         }
                     }
                 )
             }
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 32)
-            .animation(drawerAnimation, value: viewModel.activeRoom)
+
+            // 3D 플립 & 확대 오버레이 (여행지 카드 탭 시 화면 전체 딤 + 최상단 승격)
+            if let presentation = focusedCard {
+                ExpandedDestinationCardOverlay(
+                    candidate: presentation.candidate,
+                    cardIndex: presentation.cardIndex,
+                    isCreatingCourse: viewModel.isRecommendingRoute,
+                    onDismissComplete: {
+                        focusedCard = nil
+                    },
+                    onCreateCourse: { candidate in
+                        haptics.playSuccessConfirm()
+                        Task {
+                            await viewModel.createCourseFromCard(candidate)
+                            focusedCard = nil
+                        }
+                    }
+                )
+                .zIndex(100)
+            }
         }
-        .background(Color(.systemGroupedBackground))
-        .navigationTitle("여행 조건 설정")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle("여행 준비")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if viewModel.completedStepCount > 0 {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    cancelPendingAutoAdvance()
+                    haptics.playSelectionTick()
+                    joinSheetRequest = JoinRoomSheetRequest(prefilledCode: nil)
+                } label: {
+                    Label("방 입장", systemImage: "qrcode.viewfinder")
+                        .labelStyle(.iconOnly)
+                }
+                .accessibilityLabel("초대 코드로 방 입장하기")
+            }
+
+            if viewModel.completedStepCount > 0 || viewModel.currentStep != .transport {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("초기화") {
+                    Button("처음부터") {
+                        cancelPendingAutoAdvance()
                         haptics.playSelectionTick()
-                        withAnimation(selectionAnimation) {
+                        withAnimation(stepTransitionAnimation) {
                             viewModel.resetAll()
                         }
                     }
-                    .font(.subheadline)
+                    .font(.subheadline.weight(.medium))
                 }
             }
-        }
-        .safeAreaInset(edge: .bottom) {
-            TravelSetupBottomBar(
-                summaryText: viewModel.selectionSummaryText,
-                completedStepCount: viewModel.completedStepCount,
-                totalStepCount: viewModel.totalStepCount,
-                isReadyToStart: viewModel.isReadyToStart,
-                isLoading: viewModel.isRecommendingRoute,
-                onSubmit: {
-                    haptics.playSuccessConfirm()
-                    Task {
-                        await viewModel.requestRecommendedRoute()
-                    }
-                }
-            )
         }
         .navigationDestination(item: $viewModel.recommendedRoute) { route in
             RouteRecommendationView(
@@ -214,6 +213,19 @@ struct TravelSetupView: View {
             joinSheetRequest = JoinRoomSheetRequest(prefilledCode: newCode)
             pendingInviteCode = nil
         }
+        .onDisappear {
+            cancelPendingAutoAdvance()
+        }
+        .task(id: viewModel.destinationQuery) {
+            let trimmed = viewModel.destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                await viewModel.performDestinationSearch()
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled else { return }
+            await viewModel.performDestinationSearch()
+        }
         .task {
             if let incoming = pendingInviteCode, !incoming.isEmpty {
                 joinSheetRequest = JoinRoomSheetRequest(prefilledCode: incoming)
@@ -223,9 +235,208 @@ struct TravelSetupView: View {
         }
     }
 
+    // MARK: - 단계별 1화면 1선택 콘텐츠 라우팅
+
+    @ViewBuilder
+    private func currentStepContent(viewportHeight: CGFloat) -> some View {
+        switch viewModel.currentStep {
+        case .transport:
+            TransportStepView(
+                selectedTransport: viewModel.selectedTransport,
+                onSelect: { mode in
+                    haptics.playSelectionTick()
+                    withAnimation(selectionAnimation) {
+                        viewModel.selectedTransport = mode
+                    }
+                    scheduleAutoAdvance(to: .duration)
+                }
+            )
+
+        case .duration:
+            DurationStepView(
+                selectedDuration: viewModel.selectedDuration,
+                onSelect: { duration in
+                    haptics.playSelectionTick()
+                    withAnimation(selectionAnimation) {
+                        viewModel.selectedDuration = duration
+                    }
+                    scheduleAutoAdvance(to: .partySize)
+                }
+            )
+
+        case .partySize:
+            PartySizeStepView(
+                selectedPartySize: viewModel.selectedPartySize,
+                onSelect: { size in
+                    haptics.playDrawerExpand()
+                    withAnimation(selectionAnimation) {
+                        viewModel.selectedPartySize = size
+                    }
+                    scheduleAutoAdvance(to: .relationship)
+                }
+            )
+
+        case .relationship:
+            RelationshipStepView(
+                partySize: viewModel.effectivePartySize,
+                selectedRelationship: viewModel.selectedRelationship,
+                availableRelationships: viewModel.availableRelationships.isEmpty
+                    ? viewModel.effectivePartySize.availableRelationships
+                    : viewModel.availableRelationships,
+                onSelect: { relationship in
+                    haptics.playSelectionTick()
+                    withAnimation(selectionAnimation) {
+                        viewModel.selectedRelationship = relationship
+                    }
+                    scheduleAutoAdvance(to: .destination, refreshCandidates: true)
+                }
+            )
+
+        case .destination:
+            DestinationSectionView(
+                mode: viewModel.regionSelectionMode,
+                selectedRegion: viewModel.selectedRegion,
+                dataSourceState: viewModel.dataSourceState,
+                randomCandidates: viewModel.randomCandidates,
+                randomCandidatesDataSource: viewModel.randomCandidatesDataSource,
+                isLoadingRandomCandidates: viewModel.isLoadingRandomCandidates,
+                randomRollCount: viewModel.randomRollCount,
+                destinationQuery: $viewModel.destinationQuery,
+                searchMatchedCards: viewModel.searchMatchedCards,
+                suggestedKeywords: viewModel.suggestedKeywords,
+                searchGuidanceMessage: viewModel.searchGuidanceMessage,
+                isSearchingDestination: viewModel.isSearchingDestination,
+                availableViewportHeight: viewportHeight,
+                onSelectMode: { mode in
+                    haptics.playSelectionTick()
+                    withAnimation(selectionAnimation) {
+                        viewModel.selectRegionMode(mode)
+                    }
+                },
+                onShuffleCards: {
+                    haptics.playRandomRoll()
+                    Task {
+                        await viewModel.loadRandomCandidates(excludeCurrent: true)
+                    }
+                },
+                onTapCard: { candidate in
+                    let idx = (viewModel.randomCandidates.firstIndex(where: { $0.id == candidate.id }) ?? 0) + 1
+                    focusedCard = FocusedCardPresentation(candidate: candidate, cardIndex: idx)
+                },
+                onSearchSubmit: {
+                    Task {
+                        await viewModel.performDestinationSearch(autoSelectIfSingle: true)
+                    }
+                },
+                onClearQuery: {
+                    haptics.playSelectionTick()
+                    withAnimation(selectionAnimation) {
+                        viewModel.clearDestinationQuery()
+                    }
+                },
+                onSelectQuickKeyword: { keyword in
+                    haptics.playSelectionTick()
+                    Task {
+                        await viewModel.selectQuickKeyword(keyword)
+                    }
+                },
+                onSelectMatchedCard: { candidate in
+                    haptics.playSelectionTick()
+                    withAnimation(selectionAnimation) {
+                        viewModel.selectMatchedCandidate(candidate)
+                    }
+                },
+                onRefresh: {
+                    haptics.playSelectionTick()
+                    Task {
+                        await viewModel.refreshRegions()
+                    }
+                }
+            )
+        }
+    }
+
+    // MARK: - 위저드 전환 액션 및 애니메이션
+
+    private var showsConfirmButtonInBottomBar: Bool {
+        guard viewModel.currentStep == .destination else { return false }
+        return viewModel.regionSelectionMode == .manual || viewModel.selectedRegion != nil
+    }
+
+    private var confirmButtonTitle: String {
+        if let region = viewModel.selectedRegion {
+            return "\(region.name) 코스 만들기"
+        }
+        return "여행지를 선택해 주세요"
+    }
+
+    private func scheduleAutoAdvance(to target: TravelSetupStep, refreshCandidates: Bool = false) {
+        cancelPendingAutoAdvance()
+        let delayMs: UInt64 = reduceMotion ? 90 : 175
+        autoAdvanceTask = Task {
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled else { return }
+            withAnimation(stepTransitionAnimation) {
+                viewModel.moveToStep(target)
+            }
+            if refreshCandidates {
+                await viewModel.loadRandomCandidates(excludeCurrent: false)
+            }
+        }
+    }
+
+    private func handleGoBack() {
+        cancelPendingAutoAdvance()
+        haptics.playSelectionTick()
+        withAnimation(stepTransitionAnimation) {
+            viewModel.goToPreviousStep()
+        }
+    }
+
+    private func handleManualAdvance() {
+        cancelPendingAutoAdvance()
+        haptics.playSelectionTick()
+        let movingToDestination = viewModel.currentStep.next == .destination
+        withAnimation(stepTransitionAnimation) {
+            viewModel.goToNextStep()
+        }
+        if movingToDestination {
+            Task {
+                await viewModel.loadRandomCandidates(excludeCurrent: false)
+            }
+        }
+    }
+
+    private func cancelPendingAutoAdvance() {
+        autoAdvanceTask?.cancel()
+        autoAdvanceTask = nil
+    }
+
+    private var stepTransition: AnyTransition {
+        if reduceMotion {
+            return .opacity
+        }
+        if viewModel.isNavigatingForward {
+            return .asymmetric(
+                insertion: .move(edge: .trailing).combined(with: .opacity),
+                removal: .move(edge: .leading).combined(with: .opacity)
+            )
+        }
+        return .asymmetric(
+            insertion: .move(edge: .leading).combined(with: .opacity),
+            removal: .move(edge: .trailing).combined(with: .opacity)
+        )
+    }
+
+    private var stepTransitionAnimation: Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.16)
+            : .spring(response: 0.42, dampingFraction: 0.84)
+    }
+
     private var selectionAnimation: Animation {
         reduceMotion
-            ? .easeOut(duration: 0.15)
+            ? .easeOut(duration: 0.14)
             : .spring(response: 0.32, dampingFraction: 0.72)
     }
 
@@ -351,7 +562,7 @@ private struct ResumeActiveTripBanner: View {
     }
 }
 
-// MARK: - 상단 [초대 코드로 방 입장하기] 진입 카드 버튼
+// MARK: - [초대 코드로 방 입장하기] 진입 카드 버튼
 
 private struct JoinRoomEntryBannerButton: View {
     let action: () -> Void
@@ -412,7 +623,7 @@ private struct JoinRoomEntryBannerButton: View {
 
 // MARK: - Xcode Previews (자체 Mock 데이터 사용, 네트워크 의존 없음)
 
-#Preview("초기 화면 (라이트)") {
+#Preview("1단계: 이동수단 (라이트)") {
     NavigationStack {
         TravelSetupView(
             viewModel: TravelSetupViewModel(
@@ -424,7 +635,21 @@ private struct JoinRoomEntryBannerButton: View {
     }
 }
 
-#Preview("선택 완료 상태") {
+#Preview("2단계: 여행 기간") {
+    let previewVM = TravelSetupViewModel(
+        regionService: PreviewRegionAPIService(),
+        routeService: PreviewRouteAPIService(),
+        roomService: PreviewRoomService()
+    )
+    previewVM.selectedTransport = .publicTransit
+    previewVM.currentStep = .duration
+
+    return NavigationStack {
+        TravelSetupView(viewModel: previewVM)
+    }
+}
+
+#Preview("5단계: 여행지 실제 사진 카드 덱") {
     let previewVM = TravelSetupViewModel(
         regionService: PreviewRegionAPIService(),
         routeService: PreviewRouteAPIService(),
@@ -435,39 +660,14 @@ private struct JoinRoomEntryBannerButton: View {
     previewVM.selectedPartySize = .duo
     previewVM.selectedRelationship = .coupleDate
     previewVM.regionSelectionMode = .random
-    previewVM.selectedRegion = PilotRegion.fallbackSeedRegions[0]
+    previewVM.currentStep = .destination
 
     return NavigationStack {
         TravelSetupView(viewModel: previewVM)
     }
 }
 
-#Preview("진행 중인 여행 이어하기 배너") {
-    let previewStore = ActiveRoomStore.preview(
-        activeRoom: ActiveRoomRecord(
-            roomId: UUID(),
-            inviteCode: "SEOUL1",
-            regionName: "서촌·부암동",
-            regionSlug: "seochon-buamdong",
-            nickname: "정우",
-            isHost: true,
-            connectionMode: .mockLocal,
-            savedAt: Date()
-        )
-    )
-    NavigationStack {
-        TravelSetupView(
-            viewModel: TravelSetupViewModel(
-                regionService: PreviewRegionAPIService(),
-                routeService: PreviewRouteAPIService(),
-                roomService: PreviewRoomService(),
-                activeRoomStore: previewStore
-            )
-        )
-    }
-}
-
-#Preview("다크 모드 · 직접 권역 선택") {
+#Preview("5단계: 직접 입력 (다크)") {
     let previewVM = TravelSetupViewModel(
         regionService: PreviewRegionAPIService(),
         routeService: PreviewRouteAPIService(),
@@ -479,6 +679,7 @@ private struct JoinRoomEntryBannerButton: View {
     previewVM.selectedRelationship = .soloPhotoWalk
     previewVM.regionSelectionMode = .manual
     previewVM.selectedRegion = PilotRegion.fallbackSeedRegions[0]
+    previewVM.currentStep = .destination
 
     return NavigationStack {
         TravelSetupView(viewModel: previewVM)
