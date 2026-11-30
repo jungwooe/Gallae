@@ -152,7 +152,7 @@ async def _extract_verification_input(request: Request) -> MissionVerificationIn
     },
 )
 async def post_verify_mission(request: Request) -> MissionVerifyResponse:
-    """1차 GPS 거리 검증(기본 150m, 공원·대형 장소 250m) 후 Gemini 2.5 Flash-Lite로 사진을 판별합니다.
+    """1차 GPS 거리 검증(기본 150m, 공원·대형 장소 250m) 후 Gemini 3.5 Flash-Lite로 사진을 판별합니다.
 
     같은 미션에서 AI 판별이 2회 연속 실패하면 3회차에는 사용자 편의를 위해 소프트 락(신뢰 통과)으로 자동 인증됩니다.
     """

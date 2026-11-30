@@ -1,0 +1,656 @@
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from app.models.route import Place
+from app.services.route_optimizer import (
+    _affinity_score,
+    _filter_by_transport,
+    _parse_operating_window_minutes,
+    _pick_mission_prompt,
+)
+from scripts.fetch_tour_api import (
+    DEFAULT_TOUR_API_BASE_URL,
+    GeminiMissionGenerator,
+    MissionBatchResponse,
+    PlaceMissionsItem,
+    RawTourPlace,
+    ServiceKeyMaskingFilter,
+    SupabasePlacesRepository,
+    TourAPIClient,
+    TourAPIError,
+    classify_category,
+    deduplicate_tour_records,
+    extract_tour_items,
+    main,
+    mask_service_key,
+    merge_tour_responses,
+    normalize_service_key,
+    parse_and_validate_coordinates,
+    parse_closed_days,
+    parse_operating_hours,
+    parse_parking_info,
+    resolve_region_and_cluster,
+    run_pipeline,
+    transform_to_ingested_place,
+)
+
+
+def test_normalize_service_key_handles_encoded_and_decoded_keys() -> None:
+    raw_decoded = "abc+123/xyz=="
+    raw_encoded = "abc%2B123%2Fxyz%3D%3D"
+    assert normalize_service_key(raw_decoded) == raw_decoded
+    assert normalize_service_key(raw_encoded) == raw_decoded
+    assert normalize_service_key("   ") == ""
+
+
+def test_extract_tour_items_handles_list_single_dict_empty_string_and_errors() -> None:
+    list_payload = {
+        "response": {
+            "header": {"resultCode": "0000", "resultMsg": "OK"},
+            "body": {"items": {"item": [{"contentid": "1"}, {"contentid": "2"}]}},
+        }
+    }
+    assert len(extract_tour_items(list_payload)) == 2
+
+    single_payload = {
+        "response": {
+            "header": {"resultCode": "0000", "resultMsg": "OK"},
+            "body": {"items": {"item": {"contentid": "1"}}},
+        }
+    }
+    assert extract_tour_items(single_payload) == [{"contentid": "1"}]
+
+    # TourAPI 특유: 결과 0건이면 items가 빈 문자열("")로 내려옴
+    empty_payload = {
+        "response": {
+            "header": {"resultCode": "0000", "resultMsg": "OK"},
+            "body": {"items": ""},
+        }
+    }
+    assert extract_tour_items(empty_payload) == []
+
+    error_payload = {
+        "response": {
+            "header": {"resultCode": "30", "resultMsg": "SERVICE_KEY_IS_NOT_REGISTERED_ERROR"},
+            "body": {},
+        }
+    }
+    with pytest.raises(TourAPIError, match="SERVICE_KEY_IS_NOT_REGISTERED_ERROR"):
+        extract_tour_items(error_payload)
+
+
+def test_coordinate_validation_rejects_missing_zero_swapped_and_area_outliers() -> None:
+    # 정상 서울 좌표
+    assert parse_and_validate_coordinates("37.579617", "126.977041", area_code="1") == (
+        37.579617,
+        126.977041,
+    )
+    # 정상 수원 좌표 (경기=31)
+    assert parse_and_validate_coordinates("37.282150", "127.013820", area_code="31") == (
+        37.28215,
+        127.01382,
+    )
+    # 누락 / 빈 문자열 / 0,0 / 위경도 반전 / 타 지역 이상치(부산 좌표에 서울 area_code)
+    assert parse_and_validate_coordinates("", "126.97") is None
+    assert parse_and_validate_coordinates(None, None) is None
+    assert parse_and_validate_coordinates("0", "0") is None
+    assert parse_and_validate_coordinates("126.9770", "37.5796") is None
+    assert parse_and_validate_coordinates("not-a-float", "126.97") is None
+    assert parse_and_validate_coordinates("35.1796", "129.0756", area_code="1") is None
+
+
+def test_category_classification_distinguishes_attraction_cafe_and_restaurant() -> None:
+    assert classify_category("12", "경복궁") == "attraction"
+    assert classify_category("14", "대림미술관") == "attraction"
+    assert classify_category("39", "카페 어니언 성수", cat3="A05020900") == "cafe"
+    assert classify_category("39", "행궁동 스페셜티 로스터리", cat3="A05020100") == "cafe"
+    assert classify_category("39", "토속촌 삼계탕", cat3="A05020100", first_menu="삼계탕") == "restaurant"
+
+
+def test_operating_hours_and_break_time_parsing_matches_route_optimizer() -> None:
+    hours, brk = parse_operating_hours("11:30 ~ 21:00<br>브레이크타임 15:00~17:00", "restaurant")
+    assert hours == "11:30-21:00"
+    assert brk == "15:00-17:00"
+    open_min, close_min = _parse_operating_window_minutes(hours)
+    assert (open_min, close_min) == (11 * 60 + 30, 21 * 60)
+
+    always_open, brk2 = parse_operating_hours("상시 개방 (연중무휴 24시간)", "attraction")
+    assert always_open == "00:00-24:00"
+    assert brk2 is None
+
+    korean_fmt, _ = parse_operating_hours("오전 10시 30분 ~ 20시", "cafe")
+    assert korean_fmt == "10:30-20:00"
+
+    default_cafe, _ = parse_operating_hours("", "cafe")
+    assert default_cafe == "10:00-21:00"
+
+
+def test_closed_days_parsing_avoids_date_and_yoil_false_positives() -> None:
+    assert parse_closed_days("매주 화요일 휴무") == ["화"]
+    assert parse_closed_days("매주 월, 화요일 휴무") == ["월", "화"]
+    assert parse_closed_days("매주 월·수 휴무") == ["월", "수"]
+    assert parse_closed_days("매월 첫째 일요일 휴무") == ["일"]
+    assert parse_closed_days("연중무휴") == []
+    assert parse_closed_days("1월 1일, 설날, 추석, 공휴일 휴무") == []
+
+
+def test_parking_info_parsing_for_car_mode_compatibility() -> None:
+    assert parse_parking_info("경복궁 동편 지하주차장 보유 (유료, 소형 240대)")[0] == 0
+    assert parse_parking_info("서울숲 공영주차장 보유 (유료)")[0] == 0
+    assert parse_parking_info("주차 불가 (인근 통의동 공영주차장 도보 2분 이용)")[0] == 2
+    assert parse_parking_info("인근 망원동 공영주차장 이용")[0] == 3
+    assert parse_parking_info("주차 불가")[0] is None
+    assert parse_parking_info("")[0] is None
+
+
+def test_region_and_cluster_mapping_for_seoul_pilots_and_capital_areas() -> None:
+    # 서울 5개 파일럿 권역 매핑
+    seochon_region, seochon_cluster = resolve_region_and_cluster(
+        lat=37.57751,
+        lng=126.97352,
+        area_code="1",
+        sigungu_code="23",
+        title="대림미술관",
+        address="서울특별시 종로구 자하문로4길 21 (통의동)",
+    )
+    assert seochon_region == "seochon-buamdong"
+    assert seochon_cluster == "seochon-south"
+
+    seongsu_region, seongsu_cluster = resolve_region_and_cluster(
+        lat=37.54481,
+        lng=127.05821,
+        area_code="1",
+        sigungu_code="16",
+        title="카페 어니언 성수",
+        address="서울특별시 성동구 아차산로9길 8 (성수동2가)",
+    )
+    assert seongsu_region == "seongsu-seoulforest"
+    assert seongsu_cluster == "seongsu-yeonmujang"
+
+    # 인천·경기 수도권 매핑
+    incheon_region, incheon_cluster = resolve_region_and_cluster(
+        lat=37.47572,
+        lng=126.61775,
+        area_code="2",
+        sigungu_code="10",
+        title="인천 차이나타운",
+        address="인천광역시 중구 차이나타운로26번길 12-17",
+    )
+    assert incheon_region == "incheon-jung"
+    assert incheon_cluster.startswith("incheon-jung-c")
+
+    suwon_region, suwon_cluster = resolve_region_and_cluster(
+        lat=37.28215,
+        lng=127.01382,
+        area_code="31",
+        sigungu_code="13",
+        title="수원 화성행궁",
+        address="경기도 수원시 팔달구 정조로 825",
+    )
+    assert suwon_region == "gyeonggi-suwon"
+    assert suwon_cluster.startswith("gyeonggi-suwon-c")
+
+
+def test_deduplication_prefers_richer_metadata_record() -> None:
+    sparse = RawTourPlace(
+        content_id="100_dup",
+        content_type_id="14",
+        title="대림 미술관",
+        area_code="1",
+        sigungu_code="23",
+        lat=37.57753,
+        lng=126.97355,
+    )
+    rich = RawTourPlace(
+        content_id="100",
+        content_type_id="14",
+        title="대림미술관",
+        area_code="1",
+        sigungu_code="23",
+        lat=37.57751,
+        lng=126.97352,
+        first_image="http://tong.visitkorea.or.kr/img.jpg",
+        overview="서촌 대표 미술관",
+        raw_operating_hours="11:00 ~ 19:00",
+        raw_parking="인근 공영주차장 도보 2분",
+    )
+    same_id = RawTourPlace(
+        content_id="100",
+        content_type_id="14",
+        title="대림미술관",
+        area_code="1",
+        sigungu_code="23",
+        lat=37.57751,
+        lng=126.97352,
+    )
+
+    deduped, removed = deduplicate_tour_records([sparse, rich, same_id])
+    assert removed == 2
+    assert len(deduped) == 1
+    assert deduped[0].content_id == "100"
+    assert deduped[0].first_image != ""
+
+
+def test_transformed_places_validate_against_route_place_and_optimizer_helpers() -> None:
+    summary = run_pipeline(dry_run=True, limit=20)
+    assert summary.mapped_count == 8
+    assert summary.filtered_invalid_coords == 2
+    assert summary.deduplicated_count == 1
+
+    places = [item.place for item in summary.places]
+    for item in summary.places:
+        validated = Place.model_validate(item.place.model_dump())
+        assert len(validated.mission_prompts) >= 2
+        assert "-" in validated.operating_hours
+        open_m, close_m = _parse_operating_window_minutes(validated.operating_hours)
+        assert close_m > open_m
+        assert _affinity_score(validated, "coupleDate", "duo", "walking") >= -2.0
+        assert len(_pick_mission_prompt(validated, seed_offset=1)) > 10
+
+        row = item.to_supabase_row()
+        assert row["tour_content_id"] == item.tour_content_id
+        assert row["source"] == "tour_api_4.0"
+        if item.image_url is not None:
+            assert item.image_url.startswith("https://")
+
+    # 자동차 모드 필터링: parking_walk_min <= 3인 장소만 남는지 검증
+    car_places = _filter_by_transport(places, "car")
+    assert len(car_places) >= 4
+    assert all(p.parking_walk_min is not None and p.parking_walk_min <= 3 for p in car_places)
+
+
+def test_tour_api_client_fetches_list_common_and_intro_with_mock_transport() -> None:
+    assert DEFAULT_TOUR_API_BASE_URL.endswith("/KorService2")
+    called_ops: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "/KorService2/" in str(request.url)
+        op = request.url.path.rsplit("/", 1)[-1]
+        called_ops.append(op)
+        assert request.url.params["serviceKey"] == "decoded+key/123="
+        assert request.url.params["_type"] == "json"
+
+        if op == "areaBasedList2":
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {
+                            "items": {
+                                "item": [
+                                    {
+                                        "contentid": "555",
+                                        "contenttypeid": "12",
+                                        "title": "덕수궁",
+                                        "areacode": "1",
+                                        "sigungucode": "24",
+                                        "addr1": "서울특별시 중구 세종대로 99",
+                                        "mapx": "126.9751",
+                                        "mapy": "37.5658",
+                                    }
+                                ]
+                            }
+                        },
+                    }
+                },
+            )
+        if op == "detailCommon2":
+            # KorService2 detailCommon2는 레거시 *YN 플래그를 전송하지 않아야 400 방지
+            for legacy_param in (
+                "defaultYN",
+                "firstImageYN",
+                "areacodeYN",
+                "catcodeYN",
+                "addrinfoYN",
+                "mapinfoYN",
+                "overviewYN",
+                "contentTypeId",
+            ):
+                assert legacy_param not in request.url.params
+            assert request.url.params["contentId"] == "555"
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {"items": {"item": {"contentid": "555", "overview": "근대 건축과 고궁이 어우러진 공간"}}},
+                    }
+                },
+            )
+        if op == "detailIntro2":
+            assert request.url.params["contentId"] == "555"
+            assert request.url.params["contentTypeId"] == "12"
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {
+                            "items": {
+                                "item": {
+                                    "contentid": "555",
+                                    "usetime": "09:00 ~ 21:00",
+                                    "restdate": "매주 월요일",
+                                    "parking": "인근 공영주차장 도보 3분",
+                                }
+                            }
+                        },
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    with TourAPIClient(
+        api_key="decoded%2Bkey%2F123%3D",
+        request_delay=0.0,
+        http_client=http_client,
+    ) as client:
+        items = client.fetch_area_based_list(area_code="1", sigungu_code="24", content_type_id="12")
+        assert len(items) == 1
+        common = client.fetch_detail_common("555", "12")
+        intro = client.fetch_detail_intro("555", "12")
+        merged = merge_tour_responses(items[0], common, intro)
+        assert merged is not None
+        ingested = transform_to_ingested_place(merged)
+        assert ingested.place.name == "덕수궁"
+        assert ingested.place.operating_hours == "09:00-21:00"
+        assert ingested.place.closed_days == ["월"]
+        assert ingested.place.parking_walk_min == 3
+
+    assert called_ops == ["areaBasedList2", "detailCommon2", "detailIntro2"]
+
+
+def test_tour_api_400_fails_fast_without_retry_and_masks_service_key(caplog: pytest.LogCaptureFixture) -> None:
+    secret_key = "SUPER_SECRET_TOUR_KEY_12345"
+    call_count = {"n": 0}
+    sleep_calls: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        call_count["n"] += 1
+        return httpx.Response(
+            400,
+            text='{"resultCode":"10","resultMsg":"INVALID_REQUEST_PARAMETER_ERROR: unexpected param"}',
+        )
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    with caplog.at_level(logging.WARNING, logger="travel_mission.tour_etl"):
+        with TourAPIClient(
+            api_key=secret_key,
+            request_delay=0.0,
+            max_retries=3,
+            http_client=http_client,
+            sleep_fn=sleep_calls.append,
+        ) as client:
+            with pytest.raises(TourAPIError) as exc_info:
+                client.fetch_detail_common("555")
+
+    # 400 클라이언트 에러는 재시도 없이 1회만 호출 후 즉시 실패
+    assert call_count["n"] == 1
+    assert sleep_calls == []
+    assert "HTTP 400" in str(exc_info.value)
+    assert "INVALID_REQUEST_PARAMETER_ERROR" in str(exc_info.value)
+    assert secret_key not in str(exc_info.value)
+
+    # 에러 로그에 응답 본문이 포함되고 serviceKey는 ***로 마스킹됨
+    combined_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "INVALID_REQUEST_PARAMETER_ERROR" in combined_logs
+    assert "serviceKey=***" in combined_logs
+    assert secret_key not in combined_logs
+
+
+def test_service_key_masking_filter_masks_httpx_url_and_strings() -> None:
+    secret = "MY_RAW_API_KEY_999"
+    masked = mask_service_key(
+        f"GET https://apis.data.go.kr/B551011/KorService2/areaBasedList2?serviceKey={secret}&_type=json"
+    )
+    assert "serviceKey=***" in masked
+    assert secret not in masked
+
+    log_filter = ServiceKeyMaskingFilter()
+    record = logging.LogRecord(
+        name="httpx",
+        level=logging.INFO,
+        pathname="",
+        lineno=0,
+        msg="HTTP Request: %s %s",
+        args=(
+            "GET",
+            httpx.URL(f"https://apis.data.go.kr/B551011/KorService2/detailCommon2?serviceKey={secret}&contentId=123"),
+        ),
+        exc_info=None,
+    )
+    assert log_filter.filter(record) is True
+    formatted = record.getMessage()
+    assert "serviceKey=***" in formatted
+    assert secret not in formatted
+
+
+def test_gemini_mission_generator_batches_with_rate_limit_delay_and_retry() -> None:
+    summary = run_pipeline(dry_run=True, limit=3)
+    targets = summary.places
+
+    sleep_calls: list[float] = []
+    call_counter = {"count": 0}
+
+    class FakeModels:
+        def generate_content(self, *, model: str, contents: Any, config: Any) -> Any:
+            assert model == "gemini-3.5-flash-lite"
+            call_counter["count"] += 1
+            # 첫 번째 배치 1차 시도에서 429 Rate Limit 시뮬레이션 -> 재시도 성공
+            if call_counter["count"] == 1:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED: rate limit")
+
+            if call_counter["count"] == 2:
+                batch_items = targets[:2]
+            else:
+                batch_items = targets[2:]
+
+            parsed = MissionBatchResponse(
+                items=[
+                    PlaceMissionsItem(
+                        place_id=item.place.id,
+                        mission_prompts=[
+                            f"{item.place.name} 대표 포인트 앞에서 감성 인증샷 찍기",
+                            f"{item.place.name}의 분위기를 살린 여행 스냅 남기기",
+                        ],
+                    )
+                    for item in batch_items
+                ]
+            )
+
+            class FakeResp:
+                def __init__(self, value: MissionBatchResponse) -> None:
+                    self.parsed = value
+                    self.text = value.model_dump_json()
+
+            return FakeResp(parsed)
+
+    class FakeGenAIClient:
+        models = FakeModels()
+
+    generator = GeminiMissionGenerator(
+        api_key="test-key",
+        model="gemini-3.5-flash-lite",
+        batch_size=2,
+        delay_seconds=0.5,
+        max_retries=3,
+        genai_client=FakeGenAIClient(),
+        sleep_fn=sleep_calls.append,
+    )
+    generated = generator.generate_for_places(targets)
+
+    assert len(generated) == 3
+    assert all(len(v) == 2 for v in generated.values())
+    # 1회 429 백오프(2.0s) + 배치 간 딜레이(0.5s) 확인
+    assert 2.0 in sleep_calls
+    assert 0.5 in sleep_calls
+
+
+def test_pipeline_skip_existing_missions_and_supabase_upsert_with_mocks() -> None:
+    upserted_payloads: list[list[dict[str, Any]]] = []
+    gemini_requested_ids: list[str] = []
+
+    def supabase_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            # 126508(경복궁)은 이미 미션 2개가 DB에 존재하는 상태 시뮬레이션
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "tour-seochon-126508",
+                        "tour_content_id": "126508",
+                        "mission_prompts": [
+                            "기존 DB 저장 미션 1: 근정전 처마 배경 인증샷 찍기",
+                            "기존 DB 저장 미션 2: 경회루 연못 반영 샷 남기기",
+                        ],
+                    }
+                ],
+            )
+        if request.method == "POST":
+            assert request.url.params["on_conflict"] == "tour_content_id"
+            assert "resolution=merge-duplicates" in request.headers["Prefer"]
+            body = json.loads(request.content.decode("utf-8"))
+            upserted_payloads.append(body)
+            return httpx.Response(201, json=body)
+        return httpx.Response(405)
+
+    def tour_handler(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.rsplit("/", 1)[-1]
+        if op == "areaBasedList2":
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {
+                            "items": {
+                                "item": [
+                                    {
+                                        "contentid": "126508",
+                                        "contenttypeid": "12",
+                                        "title": "경복궁",
+                                        "areacode": "1",
+                                        "sigungucode": "23",
+                                        "addr1": "서울특별시 종로구 사직로 161",
+                                        "mapx": "126.977041",
+                                        "mapy": "37.579617",
+                                    },
+                                    {
+                                        "contentid": "129854",
+                                        "contenttypeid": "14",
+                                        "title": "대림미술관",
+                                        "areacode": "1",
+                                        "sigungucode": "23",
+                                        "addr1": "서울특별시 종로구 자하문로4길 21 (통의동)",
+                                        "mapx": "126.973520",
+                                        "mapy": "37.577510",
+                                    },
+                                ]
+                            }
+                        },
+                    }
+                },
+            )
+        cid = request.url.params["contentId"]
+        if op == "detailCommon2":
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {"items": {"item": {"contentid": cid, "overview": f"{cid} 소개"}}},
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "header": {"resultCode": "0000", "resultMsg": "OK"},
+                    "body": {"items": {"item": {"contentid": cid, "usetime": "10:00 ~ 18:00"}}},
+                }
+            },
+        )
+
+    class StubGenerator(GeminiMissionGenerator):
+        def __init__(self) -> None:
+            self.model = "gemini-3.5-flash-lite"
+
+        def generate_for_places(self, targets: list[Any]) -> dict[str, list[str]]:
+            for item in targets:
+                gemini_requested_ids.append(item.tour_content_id)
+            return {
+                item.place.id: [
+                    f"{item.place.name} 신규 생성 미션 A",
+                    f"{item.place.name} 신규 생성 미션 B",
+                ]
+                for item in targets
+            }
+
+    tour_client = TourAPIClient(
+        api_key="dummy-key",
+        request_delay=0.0,
+        http_client=httpx.Client(transport=httpx.MockTransport(tour_handler)),
+    )
+    repo = SupabasePlacesRepository(
+        supabase_url="https://example.supabase.co",
+        api_key="service-role-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(supabase_handler)),
+    )
+
+    summary = run_pipeline(
+        area_codes=["1"],
+        sigungu_codes=["23"],
+        content_types=["12"],
+        limit=10,
+        dry_run=False,
+        skip_existing_missions=True,
+        tour_client=tour_client,
+        mission_generator=StubGenerator(),
+        repository=repo,
+    )
+
+    # 경복궁(126508)은 기존 미션 재사용으로 스킵되고 대림미술관(129854)만 Gemini 호출
+    assert summary.missions_skipped == 1
+    assert summary.missions_generated == 1
+    assert gemini_requested_ids == ["129854"]
+    assert summary.upserted_count == 2
+    assert len(upserted_payloads) == 1
+    by_cid = {row["tour_content_id"]: row for row in upserted_payloads[0]}
+    assert by_cid["126508"]["mission_prompts"][0].startswith("기존 DB 저장 미션 1")
+    assert by_cid["129854"]["mission_prompts"] == [
+        "대림미술관 신규 생성 미션 A",
+        "대림미술관 신규 생성 미션 B",
+    ]
+
+
+def test_dry_run_cli_filters_deduplicates_and_writes_output_json(tmp_path: Path) -> None:
+    out_file = tmp_path / "tour_places.json"
+    exit_code = main(
+        [
+            "--dry-run",
+            "--area-code",
+            "1",
+            "--limit",
+            "5",
+            "--output-json",
+            str(out_file),
+        ]
+    )
+    assert exit_code == 0
+    assert out_file.exists()
+
+    saved = json.loads(out_file.read_text(encoding="utf-8"))
+    assert len(saved) == 5
+    # 서울(area_code=1)만 필터링되었고 모든 레코드에 2~3개 미션 포함
+    assert all(row["area_code"] == "1" for row in saved)
+    assert all(2 <= len(row["mission_prompts"]) <= 3 for row in saved)

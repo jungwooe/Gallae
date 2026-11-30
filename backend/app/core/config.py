@@ -12,11 +12,17 @@ class Settings(BaseSettings):
     # Future Supabase & Cloudflare R2 integration
     supabase_url: str = ""
     supabase_anon_key: str = ""
+    supabase_service_role_key: str = ""
     r2_bucket_name: str = "travel-mission-media"
 
-    # Gemini AI photo mission verification (google-genai SDK)
+    # Korea Tourism Organization TourAPI 4.0 (offline ETL ingestion only)
+    tour_api_key: str = ""
+    tour_api_base_url: str = "https://apis.data.go.kr/B551011/KorService2"
+    tour_api_mobile_app: str = "TravelMission"
+
+    # Gemini AI photo mission verification & pre-generation (google-genai SDK)
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash-lite"
+    gemini_model: str = "gemini-3.5-flash-lite"
 
     model_config = SettingsConfigDict(
         env_file=".env",

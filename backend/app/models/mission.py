@@ -59,7 +59,7 @@ class MissionVerifyRequest(BaseModel):
 
 
 class GeminiMissionJudgment(BaseModel):
-    """Gemini 2.5 Flash-Lite 구조화 JSON 판별 응답 스키마."""
+    """Gemini 3.5 Flash-Lite 구조화 JSON 판별 응답 스키마."""
 
     passed: bool = Field(..., description="미션 조건 부합 여부")
     comment: str = Field(..., description="재치 있고 따뜻한 한국어 한 줄 코멘트")
@@ -88,4 +88,4 @@ class MissionVerifyResponse(BaseModel):
         ge=0,
         description="자동 신뢰 통과(3회차)까지 남은 AI 실패 허용 횟수",
     )
-    ai_provider: str = Field(..., description="판별 주체 (gemini-2.5-flash-lite / soft-lock / gps-gate)")
+    ai_provider: str = Field(..., description="판별 주체 (gemini-3.5-flash-lite / soft-lock / gps-gate)")

@@ -1,4 +1,4 @@
-"""현장 GPS 거리 검증 + Gemini 2.5 Flash-Lite AI 사진 판별 + 3회차 소프트 락(신뢰 통과) 서비스."""
+"""현장 GPS 거리 검증 + Gemini 3.5 Flash-Lite AI 사진 판별 + 3회차 소프트 락(신뢰 통과) 서비스."""
 
 from __future__ import annotations
 
@@ -272,7 +272,7 @@ def evaluate_photo_with_gemini(
     mission_description: str,
     place_name: str | None = None,
 ) -> GeminiMissionJudgment:
-    """Gemini 2.5 Flash-Lite(google-genai SDK)로 인증 사진을 판별합니다."""
+    """Gemini 3.5 Flash-Lite(google-genai SDK)로 인증 사진을 판별합니다."""
     settings = get_settings()
     api_key = settings.gemini_api_key.strip()
     if not api_key:
@@ -411,7 +411,7 @@ def verify_mission(
             ai_provider="soft-lock",
         )
 
-    # (2) 2차 AI 사진 판별: Gemini 2.5 Flash-Lite
+    # (2) 2차 AI 사진 판별: Gemini 3.5 Flash-Lite
     settings = get_settings()
     judge = ai_judge_fn or evaluate_photo_with_gemini
     judgment = judge(
