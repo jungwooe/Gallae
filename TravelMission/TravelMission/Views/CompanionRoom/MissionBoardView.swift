@@ -901,11 +901,11 @@ private struct MockCompanionSimulatorBar: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("로컬 Mock 실시간 테스트")
+                Text("동행자 실시간 체험")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
 
-                Text("다른 동행자가 미션을 완료하는 실시간 갱신을 미리 체험해 보세요.")
+                Text("동행자가 미션을 완료하면 화면에 바로 반영되는 흐름을 체험해 보세요.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

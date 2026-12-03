@@ -298,7 +298,7 @@ struct JoinRoomSheet: View {
                         .foregroundStyle(Color.accentColor)
                         .accessibilityHidden(true)
 
-                    Text("로컬 Mock 체험 코드:")
+                    Text("빠른 체험 코드:")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 

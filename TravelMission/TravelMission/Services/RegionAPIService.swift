@@ -26,9 +26,11 @@ enum RegionAPIError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .invalidURL:
-            "올바르지 않은 API 주소입니다."
+            "여행지 정보를 불러오는 주소가 올바르지 않아요."
         case .invalidResponse(let statusCode):
-            "서버 응답 오류가 발생했습니다. (HTTP \(statusCode))"
+            statusCode >= 500
+                ? "여행지 정보를 불러오는 중 일시적인 오류가 발생했어요."
+                : "여행지 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
         }
     }
 }

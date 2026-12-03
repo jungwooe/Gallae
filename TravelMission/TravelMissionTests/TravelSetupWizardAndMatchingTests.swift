@@ -132,4 +132,53 @@ struct TravelSetupWizardAndMatchingTests {
         #expect(TravelRoom.extractInviteCode(fromScannedPayload: "travelmission://join?code=km72pq") == "KM72PQ")
         #expect(TravelRoom.extractInviteCode(fromScannedPayload: "short") == nil)
     }
+
+    @Test("UI 노출 뱃지와 상태 문구가 개발자 내부 용어 없이 사용자 친화적 표현을 사용한다")
+    func userFacingBadgesAndLabelsHideDeveloperTerminology() {
+        let forbiddenTerms = ["OR-Tools", "시드", "폴백", "로컬", "Supabase", "Mock", "R2", "DEBUG", "파일럿"]
+
+        let fallbackRoute = LocalRouteFallbackPlanner.previewSampleRoute(duration: .twoNightsThreeDays)
+        let fallbackDay = fallbackRoute.days[0]
+        #expect(fallbackDay.courseBadge == .curated)
+        #expect(fallbackDay.courseBadge.title == "큐레이션 코스")
+
+        let liveDay = DayRoute(
+            dayNumber: fallbackDay.dayNumber,
+            dayTitle: fallbackDay.dayTitle,
+            regionSlug: fallbackDay.regionSlug,
+            regionName: fallbackDay.regionName,
+            totalDistanceKm: fallbackDay.totalDistanceKm,
+            totalTravelMinutes: fallbackDay.totalTravelMinutes,
+            totalStayMinutes: fallbackDay.totalStayMinutes,
+            transitHopCount: fallbackDay.transitHopCount,
+            solverStatus: "OPTIMAL_ORTOOLS",
+            stops: fallbackDay.stops,
+            routePolyline: fallbackDay.routePolyline
+        )
+        #expect(liveDay.courseBadge == .aiOptimized)
+        #expect(liveDay.courseBadge.title == "AI 맞춤 동선")
+
+        let uiTexts: [String] = [
+            RouteCourseBadgeKind.aiOptimized.title,
+            RouteCourseBadgeKind.curated.title,
+            fallbackRoute.note ?? "",
+            RoomConnectionMode.supabaseLive.badgeTitle,
+            RoomConnectionMode.mockLocal.badgeTitle,
+            RealtimeConnectionState.connecting.statusText,
+            RealtimeConnectionState.connected.statusText,
+            RealtimeConnectionState.reconnecting.statusText,
+            RealtimeConnectionState.mockLocal.statusText,
+            RealtimeConnectionState.disconnected.statusText,
+            LocalMissionMediaStorage().providerName
+        ]
+
+        for text in uiTexts {
+            for term in forbiddenTerms {
+                #expect(
+                    !text.localizedCaseInsensitiveContains(term),
+                    "UI 문구 '\(text)'에 내부 용어 '\(term)'가 포함되어서는 안 됩니다."
+                )
+            }
+        }
+    }
 }

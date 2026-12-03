@@ -41,7 +41,7 @@ nonisolated enum MissionMediaStorageError: LocalizedError, Sendable {
 actor LocalMissionMediaStorage: MissionMediaStoring {
     static let shared = LocalMissionMediaStorage()
 
-    nonisolated var providerName: String { "로컬 기기 저장소 (R2 전환 준비됨)" }
+    nonisolated var providerName: String { "내 기기 보관함" }
 
     private let rootFolderName = "TravelMissionMedia"
     private let manifestFileName = "manifest.json"
@@ -212,7 +212,7 @@ struct CloudflareR2MediaStorage: MissionMediaStoring {
     let localCache: LocalMissionMediaStorage
     private let session: URLSession
 
-    var providerName: String { "Cloudflare R2 (\(bucketName))" }
+    var providerName: String { "클라우드 보관함" }
 
     init(
         presignEndpointBaseURL: URL,
@@ -288,7 +288,7 @@ struct CloudflareR2MediaStorage: MissionMediaStoring {
 
         let (respData, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw MissionMediaStorageError.remoteUploadUnavailable("Presign API 미연결")
+            throw MissionMediaStorageError.remoteUploadUnavailable("클라우드 업로드 준비 중 오류가 발생했어요")
         }
 
         struct PresignPayload: Decodable {
@@ -297,7 +297,7 @@ struct CloudflareR2MediaStorage: MissionMediaStoring {
         }
         let decoded = try JSONDecoder().decode(PresignPayload.self, from: respData)
         guard let putURL = URL(string: decoded.upload_url), let publicURL = URL(string: decoded.public_url) else {
-            throw MissionMediaStorageError.remoteUploadUnavailable("잘못된 Presigned URL")
+            throw MissionMediaStorageError.remoteUploadUnavailable("클라우드 업로드 주소를 확인하지 못했어요")
         }
 
         var putReq = URLRequest(url: putURL)
@@ -306,7 +306,7 @@ struct CloudflareR2MediaStorage: MissionMediaStoring {
         putReq.timeoutInterval = 20.0
         let (_, putResp) = try await session.upload(for: putReq, from: data)
         guard let putHTTP = putResp as? HTTPURLResponse, (200...299).contains(putHTTP.statusCode) else {
-            throw MissionMediaStorageError.remoteUploadUnavailable("R2 PUT 실패")
+            throw MissionMediaStorageError.remoteUploadUnavailable("클라우드 저장 중 오류가 발생했어요")
         }
         return publicURL
     }

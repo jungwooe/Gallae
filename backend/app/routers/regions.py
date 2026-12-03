@@ -17,14 +17,14 @@ from app.services.place_catalog import (
 router = APIRouter(prefix="/regions", tags=["regions"])
 
 
-@router.get("", response_model=RegionListResponse, summary="권역 목록 조회 (서울 5개 파일럿 + 선택적 DB 확장)")
+@router.get("", response_model=RegionListResponse, summary="권역 목록 조회 (서울 5개 파일럿 + Supabase DB 확장 권역)")
 def list_regions(
     include_expanded: bool = Query(
-        default=False,
-        description="true일 경우 Supabase public.places에 적재된 추가 권역도 함께 반환",
+        default=True,
+        description="true(기본값)일 경우 Supabase public.places에 적재된 서울·경기 등 추가 권역도 함께 반환",
     ),
 ) -> RegionListResponse:
-    """서울 5개 핵심 파일럿 권역(및 선택적 Supabase DB 확장 권역) 목록을 반환합니다."""
+    """서울 5개 핵심 파일럿 권역 및 Supabase `public.places` 확장 권역 목록을 반환합니다."""
     regions = get_all_regions(include_dynamic_db=include_expanded)
     return RegionListResponse(
         count=len(regions),

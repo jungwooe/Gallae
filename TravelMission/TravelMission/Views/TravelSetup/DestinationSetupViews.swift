@@ -374,9 +374,10 @@ struct DestinationSectionView: View {
             case .loading:
                 ProgressView()
                     .controlSize(.mini)
-                Text("여행지 카탈로그 동기화 중...")
+                Text("추천 여행지를 불러오는 중...")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             case .liveAPI:
                 Image(systemName: "checkmark.circle.fill")
                     .font(.caption2)
@@ -385,6 +386,8 @@ struct DestinationSectionView: View {
                 Text(liveSourceLabel)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
             case .fallbackSeed, .idle:
                 Image(systemName: "sparkles.rectangle.stack")
                     .font(.caption2)
@@ -393,6 +396,8 @@ struct DestinationSectionView: View {
                 Text(fallbackSourceLabel)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
             }
 
             Spacer(minLength: 8)
@@ -412,21 +417,21 @@ struct DestinationSectionView: View {
     private var liveSourceLabel: String {
         switch randomCandidatesDataSource {
         case "supabase_db":
-            "Supabase 여행지 DB 연동됨"
+            "실시간 추천 여행지 반영됨"
         case "hybrid_db_seed":
-            "Supabase DB + 시드 카탈로그 연동됨"
+            "맞춤 큐레이션 여행지 반영됨"
         default:
-            "로컬 백엔드 여행지 API 연동됨"
+            "맞춤 추천 여행지 준비 완료"
         }
     }
 
     private var fallbackSourceLabel: String {
         #if DEBUG
         if randomCandidatesDataSource == "debug_mock_fallback" {
-            return "오프라인 DEBUG 3종 실사 카드 활성"
+            return "엄선된 큐레이션 여행지"
         }
         #endif
-        return "로컬 시드 카탈로그 · 오프라인 지원"
+        return "큐레이션 여행지 · 오프라인 지원"
     }
 }
 
@@ -779,7 +784,7 @@ private struct RandomDestinationCardDeckView: View {
                     Label("추천 여행지 카드를 불러오지 못했어요", systemImage: "sparkles.rectangle.stack")
                         .font(.headline.weight(.bold))
                 } description: {
-                    Text("서울 5개 파일럿 권역 카드를 다시 뽑아보세요.")
+                    Text("서울 인기 여행지 카드를 다시 뽑아보세요.")
                         .font(.footnote)
                 } actions: {
                     Button(action: onShuffle) {

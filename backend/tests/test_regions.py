@@ -331,3 +331,76 @@ def test_dynamic_seoul_districts_have_korean_display_names_and_photos() -> None:
     assert yongsan["matched_count"] == 1
     assert yongsan["matched_regions"][0]["region"]["name"] == "용산·이태원"
     assert yongsan["matched_regions"][0]["hero_image_url"] == "https://tong.visitkorea.or.kr/cms/resource/52/3505552_image2_1.jpg"
+
+
+def test_regions_list_and_search_include_new_seoul_and_gyeonggi_regions_by_default() -> None:
+    mock_rows: list[dict[str, Any]] = [
+        {
+            "id": "tour-gyeonggi-yongin-01",
+            "region_slug": "gyeonggi-yongin",
+            "cluster": "gyeonggi-yongin-c001001",
+            "name": "한국민속촌",
+            "category": "attraction",
+            "lat": 37.2588,
+            "lng": 127.1172,
+            "address": "경기도 용인시 기흥구 민속촌로 90",
+            "stay_minutes": 70,
+            "walk_difficulty": "easy",
+            "operating_hours": "10:00-18:30",
+            "signature": "전통 한옥 테마파크",
+            "description": "용인 대표 명소",
+            "tags": ["familyTrip"],
+            "mission_prompts": ["입구에서 인증샷 찍기", "한옥 골목 스냅 남기기"],
+        },
+        {
+            "id": "tour-gyeonggi-seongnam-01",
+            "region_slug": "gyeonggi-seongnam",
+            "cluster": "gyeonggi-seongnam-c001001",
+            "name": "율동공원",
+            "category": "attraction",
+            "lat": 37.3812,
+            "lng": 127.1489,
+            "address": "경기도 성남시 분당구 문정로 145",
+            "stay_minutes": 60,
+            "walk_difficulty": "easy",
+            "operating_hours": "00:00-24:00",
+            "signature": "분당 호수 산책로",
+            "description": "성남 분당 대표 호수 공원",
+            "tags": ["soloHealing"],
+            "mission_prompts": ["호수 산책로 인증샷 찍기", "수변 데크 스냅 남기기"],
+        },
+        {
+            "id": "tour-seoul-nowon-01",
+            "region_slug": "seoul-nowon",
+            "cluster": "seoul-nowon-c001001",
+            "name": "화랑대 철도공원",
+            "category": "attraction",
+            "lat": 37.6242,
+            "lng": 127.0928,
+            "address": "서울특별시 노원구 공릉동 29-51",
+            "stay_minutes": 60,
+            "walk_difficulty": "easy",
+            "operating_hours": "00:00-24:00",
+            "signature": "경춘선숲길 레트로 기차공원",
+            "description": "노원 공릉동 철길 산책 공원",
+            "tags": ["coupleDate"],
+            "mission_prompts": ["구 화랑대역 간판 앞 인증샷 찍기", "기차 옆 산책 스냅 남기기"],
+        },
+    ]
+    set_supabase_places_fetcher(lambda: mock_rows)
+
+    # 기본 GET /api/v1/regions 가 5개 파일럿 + 신규 서울/경기 DB 권역을 함께 노출
+    all_resp = client.get("/api/v1/regions")
+    assert all_resp.status_code == 200
+    all_slugs = {r["slug"] for r in all_resp.json()["regions"]}
+    assert {"gyeonggi-yongin", "gyeonggi-seongnam", "seoul-nowon"}.issubset(all_slugs)
+    assert len(all_slugs) == 8
+
+    # include_expanded=false 지정 시에는 5개 파일럿만 반환
+    pilot_only = client.get("/api/v1/regions", params={"include_expanded": False}).json()
+    assert pilot_only["count"] == 5
+
+    # 신규 경기도/서울 권역 한글 키워드·별칭 검색 확인
+    assert client.get("/api/v1/regions/search", params={"q": "용인"}).json()["matched_regions"][0]["region"]["slug"] == "gyeonggi-yongin"
+    assert client.get("/api/v1/regions/search", params={"q": "분당"}).json()["matched_regions"][0]["region"]["slug"] == "gyeonggi-seongnam"
+    assert client.get("/api/v1/regions/search", params={"q": "공릉"}).json()["matched_regions"][0]["region"]["slug"] == "seoul-nowon"

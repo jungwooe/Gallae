@@ -41,7 +41,9 @@ logger = logging.getLogger("travel_mission.place_catalog")
 
 CACHE_TTL_SECONDS = 60.0
 MIN_DB_PLACES_WITHOUT_FALLBACK = 5
-SUPABASE_FETCH_TIMEOUT_SECONDS = 1.5
+SUPABASE_FETCH_TIMEOUT_SECONDS = 3.0
+SUPABASE_FETCH_PAGE_SIZE = 1000
+SUPABASE_FETCH_MAX_PAGES = 20
 
 # 권역별 카드 비주얼 테마 & 매력 문구 & 검색 별칭 & 공식 TourAPI 4.0 대표 실제 사진 URL
 REGION_CARD_META: dict[str, dict[str, Any]] = {
@@ -133,6 +135,177 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "tags": ["성북동", "성곽길", "미술관", "한옥"],
         "aliases": ("성북", "성북구", "성북동", "혜화", "낙산공원", "길상사"),
     },
+    "seoul-gangdong": {
+        "name": "강동·천호",
+        "name_en": "Gangdong & Cheonho",
+        "city": "서울특별시",
+        "theme": "forestEmerald",
+        "tagline": "암사동 선사유적과 한강 생태공원이 어우러진 산책 코스",
+        "tags": ["강동", "암사동", "광나루한강", "길동생태공원"],
+        "aliases": ("강동", "강동구", "천호", "암사", "둔촌", "고덕"),
+    },
+    "seoul-gangbuk": {
+        "name": "강북·수유",
+        "name_en": "Gangbuk & Suyu",
+        "city": "서울특별시",
+        "theme": "forestEmerald",
+        "tagline": "북한산 둘레길과 우이동 계곡 감성 힐링 코스",
+        "tags": ["강북", "북한산", "우이동", "둘레길"],
+        "aliases": ("강북", "강북구", "수유", "미아", "우이동", "북한산"),
+    },
+    "seoul-gangseo": {
+        "name": "강서·마곡",
+        "name_en": "Gangseo & Magok",
+        "city": "서울특별시",
+        "theme": "forestEmerald",
+        "tagline": "서울식물원 온실과 마곡 감성 카페 투어",
+        "tags": ["강서", "마곡", "서울식물원", "산책"],
+        "aliases": ("강서", "강서구", "마곡", "서울식물원", "화곡", "김포공항"),
+    },
+    "seoul-gwangjin": {
+        "name": "광진·건대",
+        "name_en": "Gwangjin & Konkuk",
+        "city": "서울특별시",
+        "theme": "sunsetCoral",
+        "tagline": "어린이대공원 숲길과 뚝섬한강 노을 감성 코스",
+        "tags": ["광진", "건대", "어린이대공원", "뚝섬한강"],
+        "aliases": ("광진", "광진구", "건대", "건대입구", "어린이대공원", "아차산", "구의"),
+    },
+    "seoul-guro": {
+        "name": "구로·신도림",
+        "name_en": "Guro & Sindorim",
+        "city": "서울특별시",
+        "theme": "retroAmber",
+        "tagline": "푸른수목원 정원과 도심 문화 스팟 산책",
+        "tags": ["구로", "푸른수목원", "항동철길", "신도림"],
+        "aliases": ("구로", "구로구", "신도림", "고척", "푸른수목원", "항동철길"),
+    },
+    "seoul-geumcheon": {
+        "name": "금천·가산",
+        "name_en": "Geumcheon & Gasan",
+        "city": "서울특별시",
+        "theme": "retroAmber",
+        "tagline": "안양천 벚꽃길과 호암산 자락 로컬 탐방",
+        "tags": ["금천", "가산", "호암산", "안양천"],
+        "aliases": ("금천", "금천구", "가산", "독산", "시흥동"),
+    },
+    "seoul-nowon": {
+        "name": "노원·공릉",
+        "name_en": "Nowon & Gongneung",
+        "city": "서울특별시",
+        "theme": "forestEmerald",
+        "tagline": "경춘선숲길 철길 산책과 공리단길 카페 투어",
+        "tags": ["노원", "공릉", "경춘선숲길", "화랑대"],
+        "aliases": ("노원", "노원구", "공릉", "공리단길", "경춘선숲길", "화랑대", "불암산"),
+    },
+    "seoul-dobong": {
+        "name": "도봉·창동",
+        "name_en": "Dobong & Changdong",
+        "city": "서울특별시",
+        "theme": "forestEmerald",
+        "tagline": "도봉산 자락과 서울창포원 자연 산책 코스",
+        "tags": ["도봉", "도봉산", "창동", "창포원"],
+        "aliases": ("도봉", "도봉구", "도봉산", "창동", "방학동", "쌍문"),
+    },
+    "seoul-dongdaemun": {
+        "name": "동대문·회기",
+        "name_en": "Dongdaemun & Hoegi",
+        "city": "서울특별시",
+        "theme": "retroAmber",
+        "tagline": "서울약령시 한방 문화와 경동시장 뉴트로 미식 탐방",
+        "tags": ["동대문", "경동시장", "회기", "청량리"],
+        "aliases": ("동대문", "동대문구", "청량리", "경동시장", "회기", "제기동", "답십리"),
+    },
+    "seoul-dongjak": {
+        "name": "동작·노량진",
+        "name_en": "Dongjak & Noryangjin",
+        "city": "서울특별시",
+        "theme": "lakeSapphire",
+        "tagline": "보라매공원 산책과 한강 노을 전망 코스",
+        "tags": ["동작", "노량진", "보라매공원", "흑석"],
+        "aliases": ("동작", "동작구", "노량진", "사당", "흑석", "상도", "보라매"),
+    },
+    "seoul-mapo": {
+        "name": "마포·상암",
+        "name_en": "Mapo & Sangam",
+        "city": "서울특별시",
+        "theme": "sunsetCoral",
+        "tagline": "하늘공원 억새길과 합정·상수 감성 골목 투어",
+        "tags": ["마포", "상암", "하늘공원", "합정"],
+        "aliases": ("마포구", "상암", "하늘공원", "월드컵공원", "합정", "상수", "공덕"),
+    },
+    "seoul-seodaemun": {
+        "name": "서대문·연희",
+        "name_en": "Seodaemun & Yeonhui",
+        "city": "서울특별시",
+        "theme": "hanokIndigo",
+        "tagline": "안산 자락길과 고즈넉한 연희동 감성 미식 산책",
+        "tags": ["서대문", "연희동", "신촌", "안산자락길"],
+        "aliases": ("서대문", "서대문구", "연희", "연희동", "신촌", "이대", "독립문", "홍제"),
+    },
+    "seoul-seongdong": {
+        "name": "성동·왕십리",
+        "name_en": "Seongdong & Wangsimni",
+        "city": "서울특별시",
+        "theme": "forestEmerald",
+        "tagline": "응봉산 야경과 청계천·왕십리 로컬 미식 코스",
+        "tags": ["성동", "왕십리", "응봉산", "금호"],
+        "aliases": ("성동구", "왕십리", "응봉산", "옥수", "금호", "마장동"),
+    },
+    "seoul-songpa": {
+        "name": "송파·문정",
+        "name_en": "Songpa & Munjeong",
+        "city": "서울특별시",
+        "theme": "lakeSapphire",
+        "tagline": "올림픽공원 나홀로나무와 송파 로컬 미식 탐방",
+        "tags": ["송파", "올림픽공원", "문정", "가락시장"],
+        "aliases": ("송파구", "문정", "가락", "위례", "풍납", "거여"),
+    },
+    "seoul-yangcheon": {
+        "name": "양천·목동",
+        "name_en": "Yangcheon & Mokdong",
+        "city": "서울특별시",
+        "theme": "forestEmerald",
+        "tagline": "서서울호수공원과 목동 로데오 감성 산책",
+        "tags": ["양천", "목동", "서서울호수공원", "안양천"],
+        "aliases": ("양천", "양천구", "목동", "신정", "신월", "서서울호수공원"),
+    },
+    "seoul-eunpyeong": {
+        "name": "은평·한옥마을",
+        "name_en": "Eunpyeong Hanok Village",
+        "city": "서울특별시",
+        "theme": "hanokIndigo",
+        "tagline": "북한산 절경이 감싸는 은평한옥마을과 진관사 산책",
+        "tags": ["은평", "은평한옥마을", "진관사", "북한산"],
+        "aliases": ("은평", "은평구", "은평한옥마을", "진관사", "불광", "연신내", "응암"),
+    },
+    "seoul-jongno": {
+        "name": "종로·북촌·대학로",
+        "name_en": "Jongno Bukchon & Daehakro",
+        "city": "서울특별시",
+        "theme": "hanokIndigo",
+        "tagline": "북촌 한옥 골목과 창덕궁·대학로 문화예술 산책",
+        "tags": ["종로", "북촌", "대학로", "창덕궁"],
+        "aliases": ("종로", "종로구", "북촌", "삼청동", "대학로", "창덕궁", "창경궁", "광화문"),
+    },
+    "seoul-jung": {
+        "name": "중구·명동·남산",
+        "name_en": "Jung-gu Myeongdong & Namsan",
+        "city": "서울특별시",
+        "theme": "sunsetCoral",
+        "tagline": "덕수궁 돌담길과 남산타워 야경·도심 미식 코스",
+        "tags": ["명동", "남산", "덕수궁", "정동길"],
+        "aliases": ("중구", "명동", "남산", "덕수궁", "정동", "시청", "남대문", "동대문DDP", "신당"),
+    },
+    "seoul-jungnang": {
+        "name": "중랑·망우",
+        "name_en": "Jungnang & Mangu",
+        "city": "서울특별시",
+        "theme": "forestEmerald",
+        "tagline": "중랑천 장미공원과 용마랜드 레트로 출사 코스",
+        "tags": ["중랑", "용마랜드", "중랑장미공원", "망우"],
+        "aliases": ("중랑", "중랑구", "망우", "면목", "상봉", "용마랜드", "중랑천"),
+    },
     "incheon-jung": {
         "name": "인천 개항장·차이나타운",
         "name_en": "Incheon Open Port & Chinatown",
@@ -151,6 +324,114 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "tags": ["송도", "센트럴파크", "수변산책", "야경"],
         "aliases": ("송도", "연수구", "센트럴파크", "인천송도"),
     },
+    "gyeonggi-gapyeong": {
+        "name": "가평 자라섬·아침고요",
+        "name_en": "Gapyeong Jarasum & Morning Calm",
+        "city": "경기도",
+        "theme": "forestEmerald",
+        "tagline": "북한강 숲길과 정원에서 만나는 자연 리프레시",
+        "tags": ["가평", "자라섬", "수목원", "자연힐링"],
+        "aliases": ("가평", "가평군", "자라섬", "남이섬", "아침고요수목원", "청평", "쁘띠프랑스"),
+    },
+    "gyeonggi-goyang": {
+        "name": "고양 일산호수·행주",
+        "name_en": "Goyang Ilsan Lake & Haengju",
+        "city": "경기도",
+        "theme": "lakeSapphire",
+        "tagline": "일산호수공원 산책과 행주산성 한강 뷰 드라이브",
+        "tags": ["고양", "일산", "호수공원", "행주산성"],
+        "aliases": ("고양", "고양시", "일산", "일산호수공원", "행주산성", "킨텍스", "화정"),
+    },
+    "gyeonggi-gwacheon": {
+        "name": "과천 대공원·미술관",
+        "name_en": "Gwacheon Grand Park & MMCA",
+        "city": "경기도",
+        "theme": "forestEmerald",
+        "tagline": "국립현대미술관과 청계산 자락 초록빛 문화 산책",
+        "tags": ["과천", "서울대공원", "국립현대미술관", "청계산"],
+        "aliases": ("과천", "과천시", "서울대공원", "서울랜드", "국립현대미술관", "과천과학관"),
+    },
+    "gyeonggi-gwangmyeong": {
+        "name": "광명 동굴·밤일마을",
+        "name_en": "Gwangmyeong Cave & Bamil",
+        "city": "경기도",
+        "theme": "hanokIndigo",
+        "tagline": "빛의 동굴 테마파크와 밤일음식문화거리 미식 코스",
+        "tags": ["광명", "광명동굴", "밤일마을", "이색체험"],
+        "aliases": ("광명", "광명시", "광명동굴", "철산", "소하"),
+    },
+    "gyeonggi-gwangju": {
+        "name": "경기 광주·남한산성",
+        "name_en": "Gwangju Namhansanseong & Hwadam",
+        "city": "경기도",
+        "theme": "forestEmerald",
+        "tagline": "화담숲 단풍 산책과 남한산성 성곽길 힐링 투어",
+        "tags": ["경기광주", "남한산성", "화담숲", "도자기"],
+        "aliases": ("경기광주", "광주시", "남한산성", "화담숲", "곤지암", "팔당"),
+    },
+    "gyeonggi-guri": {
+        "name": "구리 동구릉·한강공원",
+        "name_en": "Guri Donggureung & Hangang",
+        "city": "경기도",
+        "theme": "forestEmerald",
+        "tagline": "세계유산 동구릉 숲길과 구리한강시민공원 꽃길 산책",
+        "tags": ["구리", "동구릉", "구리한강", "산책"],
+        "aliases": ("구리", "구리시", "동구릉", "아차산", "장자호수공원"),
+    },
+    "gyeonggi-gunpo": {
+        "name": "군포 수리산·철쭉동산",
+        "name_en": "Gunpo Surisan & Azalea Hill",
+        "city": "경기도",
+        "theme": "sunsetCoral",
+        "tagline": "수리산 숲길과 반월호수 둘레길 여유 산책",
+        "tags": ["군포", "수리산", "철쭉동산", "반월호수"],
+        "aliases": ("군포", "군포시", "산본", "수리산", "반월호수", "초막골"),
+    },
+    "gyeonggi-gimpo": {
+        "name": "김포 라베니체·애기봉",
+        "name_en": "Gimpo Laveniche & Aegibong",
+        "city": "경기도",
+        "theme": "lakeSapphire",
+        "tagline": "수로 도시 라베니체 야경과 애기봉 전망대 코스",
+        "tags": ["김포", "라베니체", "애기봉", "수변야경"],
+        "aliases": ("김포", "김포시", "라베니체", "애기봉", "대명항", "장기동"),
+    },
+    "gyeonggi-namyangju": {
+        "name": "남양주 물의정원·다산",
+        "name_en": "Namyangju Water Garden & Dasan",
+        "city": "경기도",
+        "theme": "forestEmerald",
+        "tagline": "북한강 물의정원과 팔당 리버뷰 베이커리 카페 드라이브",
+        "tags": ["남양주", "물의정원", "팔당", "리버뷰카페"],
+        "aliases": ("남양주", "남양주시", "물의정원", "다산", "팔당", "별내", "광릉수목원", "두물머리"),
+    },
+    "gyeonggi-dongducheon": {
+        "name": "동두천 소요산·니지모리",
+        "name_en": "Dongducheon Soyosan",
+        "city": "경기도",
+        "theme": "retroAmber",
+        "tagline": "소요산 계곡 산책과 이색 스튜디오 테마 여행",
+        "tags": ["동두천", "소요산", "니지모리스튜디오", "숲길"],
+        "aliases": ("동두천", "동두천시", "소요산", "니지모리", "지행"),
+    },
+    "gyeonggi-bucheon": {
+        "name": "부천 호수식물원·만화박물관",
+        "name_en": "Bucheon Lake Park & Manhwa",
+        "city": "경기도",
+        "theme": "sunsetCoral",
+        "tagline": "상동호수공원 수피아 온실과 한국만화박물관 나들이",
+        "tags": ["부천", "수피아", "만화박물관", "상동호수공원"],
+        "aliases": ("부천", "부천시", "상동호수공원", "만화박물관", "부천아트벙커", "중동"),
+    },
+    "gyeonggi-seongnam": {
+        "name": "성남 분당·판교",
+        "name_en": "Seongnam Bundang & Pangyo",
+        "city": "경기도",
+        "theme": "lakeSapphire",
+        "tagline": "율동공원·정자동 카페거리와 판교 트렌디 미식 코스",
+        "tags": ["성남", "분당", "판교", "정자동카페거리"],
+        "aliases": ("성남", "성남시", "분당", "판교", "정자동", "율동공원", "백현동", "서현"),
+    },
     "gyeonggi-suwon": {
         "name": "수원 화성·행리단길",
         "name_en": "Suwon Hwaseong & Haenggung",
@@ -158,7 +439,124 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "theme": "hanokIndigo",
         "tagline": "유네스코 성곽길과 행궁동 감성 카페 투어",
         "tags": ["수원화성", "행리단길", "성곽산책", "한옥카페"],
-        "aliases": ("수원", "화성", "행궁동", "행리단길", "팔달문"),
+        "aliases": ("수원", "수원시", "화성행궁", "행궁동", "행리단길", "팔달문", "광교호수공원"),
+    },
+    "gyeonggi-siheung": {
+        "name": "시흥 오이도·갯골생태",
+        "name_en": "Siheung Oido & Gaetgol",
+        "city": "경기도",
+        "theme": "sunsetCoral",
+        "tagline": "갯골생태공원 흔들전망대와 오이도 붉은 노을 바다 산책",
+        "tags": ["시흥", "오이도", "갯골생태공원", "서해노을"],
+        "aliases": ("시흥", "시흥시", "오이도", "갯골생태공원", "거북섬", "물왕호수"),
+    },
+    "gyeonggi-ansan": {
+        "name": "안산 대부도·갈대습지",
+        "name_en": "Ansan Daebudo & Reed Marsh",
+        "city": "경기도",
+        "theme": "lakeSapphire",
+        "tagline": "대부도 바닷길과 안산갈대습지 생태 힐링 드라이브",
+        "tags": ["안산", "대부도", "탄도항", "갈대습지"],
+        "aliases": ("안산", "안산시", "대부도", "탄도항", "구봉도", "안산갈대습지"),
+    },
+    "gyeonggi-anseong": {
+        "name": "안성 팜랜드·금광호수",
+        "name_en": "Anseong Farmland & Geumgwang",
+        "city": "경기도",
+        "theme": "forestEmerald",
+        "tagline": "초원 풍경 안성팜랜드와 안성맞춤랜드 여유 나들이",
+        "tags": ["안성", "안성팜랜드", "안성맞춤", "초원산책"],
+        "aliases": ("안성", "안성시", "안성팜랜드", "금광호수", "칠장사", "안성맞춤랜드"),
+    },
+    "gyeonggi-anyang": {
+        "name": "안양 예술공원·평촌",
+        "name_en": "Anyang Art Park & Pyeongchon",
+        "city": "경기도",
+        "theme": "sunsetCoral",
+        "tagline": "계곡 속 공공예술 작품과 안양예술공원 감성 카페 투어",
+        "tags": ["안양", "안양예술공원", "평촌", "관악산"],
+        "aliases": ("안양", "안양시", "안양예술공원", "평촌", "범계", "안양일번가"),
+    },
+    "gyeonggi-yangju": {
+        "name": "양주 나리농원·장흥",
+        "name_en": "Yangju Nari Park & Jangheung",
+        "city": "경기도",
+        "theme": "sunsetCoral",
+        "tagline": "나리농원 꽃밭과 장흥 미술관·계곡 감성 여행",
+        "tags": ["양주", "나리농원", "장흥", "미술관"],
+        "aliases": ("양주", "양주시", "나리농원", "장흥", "장욱진미술관", "회암사지"),
+    },
+    "gyeonggi-yangpyeong": {
+        "name": "양평 두물머리·세미원",
+        "name_en": "Yangpyeong Dumulmeori & Semiwon",
+        "city": "경기도",
+        "theme": "forestEmerald",
+        "tagline": "남한강·북한강이 만나는 두물머리 물안개와 감성 카페 코스",
+        "tags": ["양평", "두물머리", "세미원", "리버뷰"],
+        "aliases": ("양평", "양평군", "두물머리", "세미원", "용문산", "서종", "양수리"),
+    },
+    "gyeonggi-yeoju": {
+        "name": "여주 신륵사·남한강",
+        "name_en": "Yeoju Silleuksa & Namhangang",
+        "city": "경기도",
+        "theme": "hanokIndigo",
+        "tagline": "남한강변 신륵사 풍경과 세종대왕릉 역사 산책",
+        "tags": ["여주", "신륵사", "세종대왕릉", "남한강"],
+        "aliases": ("여주", "여주시", "신륵사", "영릉", "황학산수목원", "강천섬"),
+    },
+    "gyeonggi-yeoncheon": {
+        "name": "연천 재인폭포·호로고루",
+        "name_en": "Yeoncheon Jaein Falls & Horogoru",
+        "city": "경기도",
+        "theme": "forestEmerald",
+        "tagline": "한탄강 주상절리 재인폭포와 임진강 절벽 노을 코스",
+        "tags": ["연천", "재인폭포", "호로고루", "한탄강"],
+        "aliases": ("연천", "연천군", "재인폭포", "호로고루", "전곡", "허브빌리지"),
+    },
+    "gyeonggi-osan": {
+        "name": "오산 물향기수목원·독산성",
+        "name_en": "Osan Mulhyanggi & Doksan",
+        "city": "경기도",
+        "theme": "forestEmerald",
+        "tagline": "물향기수목원 숲 산책과 오색시장 로컬 미식 탐방",
+        "tags": ["오산", "물향기수목원", "독산성", "오색시장"],
+        "aliases": ("오산", "오산시", "물향기수목원", "독산성", "오색시장"),
+    },
+    "gyeonggi-yongin": {
+        "name": "용인 한국민속촌·보정동",
+        "name_en": "Yongin Folk Village & Bojeong",
+        "city": "경기도",
+        "theme": "retroAmber",
+        "tagline": "한국민속촌·에버랜드와 보정동 카페거리 감성 나들이",
+        "tags": ["용인", "한국민속촌", "에버랜드", "보정동카페거리"],
+        "aliases": ("용인", "용인시", "민속촌", "한국민속촌", "에버랜드", "보정동", "수지", "기흥", "호암미술관"),
+    },
+    "gyeonggi-uiwang": {
+        "name": "의왕 백운호수·왕송호수",
+        "name_en": "Uiwang Baekun & Wangsong Lake",
+        "city": "경기도",
+        "theme": "lakeSapphire",
+        "tagline": "백운호수 산책로와 레일바이크가 있는 호수 힐링 코스",
+        "tags": ["의왕", "백운호수", "왕송호수", "레일바이크"],
+        "aliases": ("의왕", "의왕시", "백운호수", "왕송호수", "철도박물관", "청계사"),
+    },
+    "gyeonggi-uijeongbu": {
+        "name": "의정부 미술도서관·부대찌개",
+        "name_en": "Uijeongbu Art Library",
+        "city": "경기도",
+        "theme": "retroAmber",
+        "tagline": "감각적인 의정부 미술도서관과 원조 부대찌개 미식 투어",
+        "tags": ["의정부", "미술도서관", "부대찌개거리", "수락산"],
+        "aliases": ("의정부", "의정부시", "미술도서관", "음악도서관", "부대찌개", "민락"),
+    },
+    "gyeonggi-icheon": {
+        "name": "이천 도자예술마을·설봉공원",
+        "name_en": "Icheon Ceramics & Seolbong",
+        "city": "경기도",
+        "theme": "hanokIndigo",
+        "tagline": "예스파크 도자 공방 투어와 설봉호수 여유 산책",
+        "tags": ["이천", "예스파크", "도자기", "설봉공원"],
+        "aliases": ("이천", "이천시", "예스파크", "설봉공원", "세라피아", "시몬스테라스", "이천쌀밥"),
     },
     "gyeonggi-paju": {
         "name": "파주 헤이리·출판도시",
@@ -167,16 +565,43 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "theme": "forestEmerald",
         "tagline": "건축 예술과 북카페가 숨 쉬는 감성 드라이브",
         "tags": ["헤이리", "출판도시", "북카페", "드라이브"],
-        "aliases": ("파주", "헤이리", "출판도시", "임진각", "마장호수"),
+        "aliases": ("파주", "파주시", "헤이리", "출판도시", "임진각", "마장호수", "벽초지수목원", "프로방스"),
     },
-    "gyeonggi-gapyeong": {
-        "name": "가평 자라섬·아침고요",
-        "name_en": "Gapyeong Jarasum & Morning Calm",
+    "gyeonggi-pyeongtaek": {
+        "name": "평택 평택호·배다리공원",
+        "name_en": "Pyeongtaek Lake & Baedari",
+        "city": "경기도",
+        "theme": "lakeSapphire",
+        "tagline": "평택호 수변 산책과 소사벌·송탄 이국적 미식 코스",
+        "tags": ["평택", "평택호", "배다리생태공원", "송탄"],
+        "aliases": ("평택", "평택시", "평택호", "송탄", "배다리", "진위천"),
+    },
+    "gyeonggi-pocheon": {
+        "name": "포천 아트밸리·산정호수",
+        "name_en": "Pocheon Art Valley & Sanjeong",
         "city": "경기도",
         "theme": "forestEmerald",
-        "tagline": "북한강 숲길과 정원에서 만나는 자연 리프레시",
-        "tags": ["가평", "자라섬", "수목원", "자연힐링"],
-        "aliases": ("가평", "자라섬", "남이섬", "아침고요수목원", "청평"),
+        "tagline": "에메랄드빛 천주호와 산정호수·허브아일랜드 감성 여행",
+        "tags": ["포천", "아트밸리", "산정호수", "허브아일랜드"],
+        "aliases": ("포천", "포천시", "아트밸리", "산정호수", "허브아일랜드", "비둘기낭폭포", "국립수목원"),
+    },
+    "gyeonggi-hanam": {
+        "name": "하남 미사경정공원·유니온타워",
+        "name_en": "Hanam Misa & Union Tower",
+        "city": "경기도",
+        "theme": "lakeSapphire",
+        "tagline": "미사리 한강 산책과 검단산·스타필드 도심 힐링 코스",
+        "tags": ["하남", "미사경정공원", "검단산", "한강산책"],
+        "aliases": ("하남", "하남시", "미사", "미사리", "유니온타워", "검단산", "스타필드하남"),
+    },
+    "gyeonggi-hwaseong": {
+        "name": "화성 제부도·융건릉",
+        "name_en": "Hwaseong Jebudo & Dongtan",
+        "city": "경기도",
+        "theme": "sunsetCoral",
+        "tagline": "제부도 해상케이블카 바다 노을과 동탄호수공원 야경 코스",
+        "tags": ["화성", "제부도", "궁평항", "동탄호수공원"],
+        "aliases": ("화성", "화성시", "제부도", "궁평항", "동탄", "동탄호수공원", "융건릉", "전곡항"),
     },
     "gangwon-gangneung": {
         "name": "강릉 안목·경포",
@@ -261,9 +686,10 @@ def invalidate_catalog_cache() -> None:
 
 
 def _fetch_supabase_place_rows_default() -> list[dict[str, Any]]:
-    """Supabase PostgREST API로 `public.places` 레코드를 조회합니다.
+    """Supabase PostgREST API로 `public.places` 전체 레코드를 페이지네이션 조회합니다.
 
-    환경 변수가 미설정이거나 네트워크 오류 시 예외를 발생시키지 않고 빈 리스트를 반환합니다.
+    서울·경기 전역 대량 적재(> 1,000건)에도 누락 없이 조회하며,
+    환경 변수 미설정 또는 네트워크 오류 시 예외 없이 빈 리스트를 반환해 시드 폴백을 보장합니다.
     """
     settings = get_settings()
     base_url = settings.supabase_url.strip().rstrip("/")
@@ -280,31 +706,56 @@ def _fetch_supabase_place_rows_default() -> list[dict[str, Any]]:
         "Authorization": f"Bearer {api_key}",
         "Accept": "application/json",
     }
-    params = {
-        "select": (
-            "id,region_slug,cluster,name,category,meal_slot,lat,lng,address,image_url,"
-            "stay_minutes,parking_walk_min,parking_note,walk_difficulty,operating_hours,"
-            "closed_days,break_time,is_large_venue,signature,description,tags,mission_prompts"
-        ),
-        "limit": "1000",
-    }
+    select_cols = (
+        "id,region_slug,cluster,name,category,meal_slot,lat,lng,address,image_url,"
+        "stay_minutes,parking_walk_min,parking_note,walk_difficulty,operating_hours,"
+        "closed_days,break_time,is_large_venue,signature,description,tags,mission_prompts"
+    )
 
+    all_rows: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     try:
         with httpx.Client(timeout=SUPABASE_FETCH_TIMEOUT_SECONDS) as client:
-            resp = client.get(url, headers=headers, params=params)
-            if resp.status_code != 200:
-                logger.warning(
-                    "Supabase public.places query returned HTTP %s; falling back to seed data.",
-                    resp.status_code,
+            for page_idx in range(SUPABASE_FETCH_MAX_PAGES):
+                offset = page_idx * SUPABASE_FETCH_PAGE_SIZE
+                resp = client.get(
+                    url,
+                    headers=headers,
+                    params={
+                        "select": select_cols,
+                        "order": "id.asc",
+                        "limit": str(SUPABASE_FETCH_PAGE_SIZE),
+                        "offset": str(offset),
+                    },
                 )
-                return []
-            payload = resp.json()
-            if isinstance(payload, list):
-                return [row for row in payload if isinstance(row, dict)]
-            return []
+                if resp.status_code != 200:
+                    logger.warning(
+                        "Supabase public.places query returned HTTP %s (offset=%d); falling back.",
+                        resp.status_code,
+                        offset,
+                    )
+                    return all_rows
+                payload = resp.json()
+                if not isinstance(payload, list) or not payload:
+                    break
+
+                page_rows = [row for row in payload if isinstance(row, dict)]
+                added = 0
+                for row in page_rows:
+                    rid = str(row.get("id") or "").strip()
+                    if rid and rid in seen_ids:
+                        continue
+                    if rid:
+                        seen_ids.add(rid)
+                    all_rows.append(row)
+                    added += 1
+
+                if added == 0 or len(payload) < SUPABASE_FETCH_PAGE_SIZE:
+                    break
+        return all_rows
     except Exception as exc:
         logger.debug("Supabase public.places fetch skipped/failed (%s); using seed fallback.", exc)
-        return []
+        return all_rows
 
 
 def _coerce_string_list(value: Any) -> list[str]:
@@ -429,11 +880,16 @@ def _synthesize_dynamic_region(
         tags = list(meta["tags"])
     else:
         pretty = slug.replace("-", " ").title()
-        name = pretty
-        name_en = pretty
         city = districts[0].split()[0] if districts else "대한민국"
+        district_label = (
+            districts[0].split()[1]
+            if districts and len(districts[0].split()) >= 2
+            else pretty
+        )
+        name = district_label
+        name_en = pretty
         summary = f"{name} 일대의 명소·카페·맛집을 연결하는 로컬 미션 여행 권역"
-        tags = ["로컬탐방", "포토미션", "카페투어", "맛집"]
+        tags = [name, "로컬탐방", "포토미션", "카페투어", "맛집"]
 
     if not districts:
         districts = [city]

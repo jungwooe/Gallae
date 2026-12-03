@@ -8,8 +8,8 @@ nonisolated enum RoomConnectionMode: String, Codable, Hashable, Sendable {
 
     var badgeTitle: String {
         switch self {
-        case .supabaseLive: "Supabase 실시간"
-        case .mockLocal: "로컬 Mock 모드"
+        case .supabaseLive: "실시간 동행 방"
+        case .mockLocal: "체험용 동행 방"
         }
     }
 }
@@ -26,7 +26,7 @@ nonisolated enum RealtimeConnectionState: Equatable, Sendable {
         case .connecting: "실시간 연결 중..."
         case .connected: "실시간 동기화 중"
         case .reconnecting: "재연결 시도 중..."
-        case .mockLocal: "로컬 실시간 시뮬레이션"
+        case .mockLocal: "체험 모드 진행 중"
         case .disconnected: "오프라인 상태"
         }
     }

@@ -18,14 +18,17 @@
     cd backend
     .venv/bin/python scripts/fetch_tour_api.py --dry-run
 
-    # 2. 서울 종로구(areaCode=1, sigunguCode=23) 최대 20곳 수집 + 미션 생성 + Supabase 적재
-    .venv/bin/python scripts/fetch_tour_api.py --area-code 1 --sigungu-code 23 --limit 20
+    # 2. 서울 전역(areaCode=1) 관광지·문화시설·음식점/카페 각 타입별 최대 100건 대량 수집 (기존 적재 스킵)
+    .venv/bin/python scripts/fetch_tour_api.py --area-code 1 --content-types 12,14,39 --limit-per-type 100 --skip-existing
 
-    # 3. 서울 5개 파일럿 권역 대상 수집 (이미 미션이 생성된 장소는 Gemini 호출 건너뛰기)
-    .venv/bin/python scripts/fetch_tour_api.py --preset seoul-pilot --limit 50 --skip-existing-missions
+    # 3. 경기도 전 지역(areaCode=31) 대량 수집 (기존 적재 스킵 기본 활성화)
+    .venv/bin/python scripts/fetch_tour_api.py --area-code 31 --content-types 12,14,39 --limit-per-type 100
 
-    # 4. 서울·인천·경기 수도권 주요 권역 일괄 수집 후 결과 JSON 로컬 백업 병행
-    .venv/bin/python scripts/fetch_tour_api.py --preset capital --limit 60 --skip-existing-missions --output-json /tmp/places_preview.json
+    # 4. 특정 시군구만 지정 수집 (예: 경기 수원시 areaCode=31, sigunguCode=13)
+    .venv/bin/python scripts/fetch_tour_api.py --area-code 31 --sigungu-code 13 --limit-per-type 30
+
+    # 5. 서울 + 경기 전역 일괄 수집 후 결과 JSON 로컬 백업 병행
+    .venv/bin/python scripts/fetch_tour_api.py --area-code 1,31 --limit-per-type 100 --output-json /tmp/places_preview.json
 """
 
 from __future__ import annotations
@@ -165,14 +168,35 @@ SIGUNGU_SLUG_MAP: dict[str, dict[str, str]] = {
     "31": {
         "1": "gapyeong",
         "2": "goyang",
-        "10": "bucheon",
+        "3": "gwacheon",
+        "4": "gwangmyeong",
+        "5": "gwangju",
+        "6": "guri",
+        "7": "gunpo",
+        "8": "gimpo",
+        "9": "namyangju",
+        "10": "dongducheon",
+        "11": "bucheon",
         "12": "seongnam",
         "13": "suwon",
-        "18": "ansan",
+        "14": "siheung",
+        "15": "ansan",
+        "16": "anseong",
+        "17": "anyang",
+        "18": "yangju",
         "19": "yangpyeong",
+        "20": "yeoju",
+        "21": "yeoncheon",
+        "22": "osan",
         "23": "yongin",
+        "24": "uiwang",
+        "25": "uijeongbu",
+        "26": "icheon",
         "27": "paju",
-        "29": "hwaseong",
+        "28": "pyeongtaek",
+        "29": "pocheon",
+        "30": "hanam",
+        "31": "hwaseong",
     },
 }
 
@@ -201,7 +225,8 @@ COLLECTION_PRESETS: dict[str, list[tuple[str, str | None]]] = {
     ],
     "seoul": [("1", None)],
     "incheon": [("2", "10"), ("2", "8"), ("2", "1")],
-    "gyeonggi": [("31", "13"), ("31", "27"), ("31", "1"), ("31", "19")],
+    "gyeonggi": [("31", None)],
+    "seoul-gyeonggi": [("1", None), ("31", None)],
 }
 
 # 서울 5개 파일럿 권역 매핑 앵커 (주소 키워드 + 중심 좌표 + 기존 마이크로 클러스터 중심)
@@ -450,6 +475,7 @@ class PipelineSummary:
 
     dry_run: bool
     raw_fetched: int = 0
+    skipped_existing_count: int = 0
     filtered_invalid_coords: int = 0
     deduplicated_count: int = 0
     mapped_count: int = 0
@@ -457,7 +483,13 @@ class PipelineSummary:
     missions_skipped: int = 0
     missions_fallback: int = 0
     upserted_count: int = 0
+    failed_count: int = 0
     places: list[IngestedPlace] = field(default_factory=list)
+
+    @property
+    def filtered_excluded_count(self) -> int:
+        """좌표 이상/누락 및 중복 제거로 필터링 제외된 총 건수."""
+        return self.filtered_invalid_coords + self.deduplicated_count
 
 
 # =============================================================================
@@ -1227,6 +1259,18 @@ class TourAPIClient:
     def __exit__(self, *args: object) -> None:
         self.close()
 
+    @staticmethod
+    def _parse_retry_after(header_value: str | None) -> float | None:
+        if not header_value:
+            return None
+        try:
+            seconds = float(header_value.strip())
+            if math.isfinite(seconds) and seconds > 0:
+                return min(30.0, seconds)
+        except ValueError:
+            return None
+        return None
+
     def _get(self, operation: str, extra_params: dict[str, Any]) -> list[dict[str, Any]]:
         params: dict[str, Any] = {
             "serviceKey": self.service_key,
@@ -1238,7 +1282,8 @@ class TourAPIClient:
         url = f"{self.base_url}/{operation}"
 
         last_exc: Exception | None = None
-        for attempt in range(self.max_retries):
+        # 최초 1회 시도 + 최대 max_retries(기본 3)회 지수 백오프 재시도
+        for attempt in range(self.max_retries + 1):
             try:
                 response = self._client.get(url, params=params)
                 response.raise_for_status()
@@ -1281,10 +1326,15 @@ class TourAPIClient:
                         f"TourAPI {operation} 호출 실패 (HTTP {status_code}): {body_snippet}"
                     ) from exc
 
-                if attempt + 1 < self.max_retries:
-                    backoff = min(8.0, 0.5 * (2**attempt))
+                if attempt < self.max_retries:
+                    base = 1.0 if status_code == 429 else 0.5
+                    backoff = min(16.0, base * (2**attempt))
+                    if status_code == 429:
+                        retry_after = self._parse_retry_after(exc.response.headers.get("Retry-After"))
+                        if retry_after is not None:
+                            backoff = max(backoff, retry_after)
                     logger.warning(
-                        "TourAPI %s 일시 오류 HTTP %d (%d/%d) | url=%s | body=%s -> %.1fs 후 재시도",
+                        "TourAPI %s 일시 오류 HTTP %d (재시도 %d/%d) | url=%s | body=%s -> %.1fs 후 재시도",
                         operation,
                         status_code,
                         attempt + 1,
@@ -1312,10 +1362,10 @@ class TourAPIClient:
             except httpx.HTTPError as exc:
                 last_exc = exc
                 masked_err = mask_service_key(str(exc))
-                if attempt + 1 < self.max_retries:
-                    backoff = min(8.0, 0.5 * (2**attempt))
+                if attempt < self.max_retries:
+                    backoff = min(16.0, 0.5 * (2**attempt))
                     logger.warning(
-                        "TourAPI %s 네트워크 오류 (%d/%d): %s -> %.1fs 후 재시도",
+                        "TourAPI %s 네트워크 오류 (재시도 %d/%d): %s -> %.1fs 후 재시도",
                         operation,
                         attempt + 1,
                         self.max_retries,
@@ -1444,7 +1494,7 @@ class GeminiMissionGenerator:
         prompt = _build_mission_generation_prompt(batch)
         last_exc: Exception | None = None
 
-        for attempt in range(self.max_retries):
+        for attempt in range(self.max_retries + 1):
             try:
                 response = self._client.models.generate_content(
                     model=self.model,
@@ -1473,9 +1523,13 @@ class GeminiMissionGenerator:
             except Exception as exc:
                 last_exc = exc
                 err_text = str(exc).lower()
+                is_non_retryable = any(
+                    k in err_text
+                    for k in ("api_key_invalid", "permission_denied", "unauthenticated", "invalid_argument")
+                )
                 is_rate_limit = any(k in err_text for k in ("429", "resource_exhausted", "quota", "rate"))
-                if attempt + 1 < self.max_retries:
-                    backoff = (2.0 if is_rate_limit else 1.0) * (2**attempt)
+                if not is_non_retryable and attempt < self.max_retries:
+                    backoff = min(30.0, (2.0 if is_rate_limit else 1.0) * (2**attempt))
                     logger.warning(
                         "Gemini 배치 생성 재시도 (%d/%d, %.1fs 대기): %s",
                         attempt + 1,
@@ -1489,7 +1543,12 @@ class GeminiMissionGenerator:
 
         return {}
 
-    def generate_for_places(self, targets: list[IngestedPlace]) -> dict[str, list[str]]:
+    def generate_for_places(
+        self,
+        targets: list[IngestedPlace],
+        *,
+        tolerate_batch_errors: bool = False,
+    ) -> dict[str, list[str]]:
         """대상 장소 목록에 대해 배치 단위 + Rate Limit 딜레이로 미션을 사전 생성합니다."""
         generated: dict[str, list[str]] = {}
         total_batches = math.ceil(len(targets) / self.batch_size) if targets else 0
@@ -1504,8 +1563,18 @@ class GeminiMissionGenerator:
                 total_batches,
                 len(batch),
             )
-            batch_result = self._generate_batch_once(batch)
-            generated.update(batch_result)
+            try:
+                batch_result = self._generate_batch_once(batch)
+                generated.update(batch_result)
+            except RuntimeError as exc:
+                if not tolerate_batch_errors:
+                    raise
+                logger.warning(
+                    "Gemini 배치 [%d/%d] 최종 실패 (폴백 미션으로 전환): %s",
+                    batch_idx + 1,
+                    total_batches,
+                    exc,
+                )
 
             if batch_idx + 1 < total_batches and self.delay_seconds > 0:
                 self._sleep(self.delay_seconds)
@@ -1526,17 +1595,21 @@ class SupabasePlacesRepository:
         *,
         table_name: str = "places",
         timeout: float = 20.0,
+        max_retries: int = 3,
         http_client: httpx.Client | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self.supabase_url = supabase_url.strip().rstrip("/")
         self.api_key = api_key.strip()
         self.table_name = table_name
+        self.max_retries = max(0, max_retries)
         if not self.supabase_url or not self.api_key:
             raise SupabaseUpsertError(
                 "SUPABASE_URL 또는 SUPABASE_SERVICE_ROLE_KEY(또는 SUPABASE_ANON_KEY)가 설정되지 않았습니다."
             )
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(timeout=timeout)
+        self._sleep = sleep_fn
 
     def close(self) -> None:
         if self._owns_client:
@@ -1555,6 +1628,105 @@ class SupabasePlacesRepository:
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
+
+    def _request_with_retry(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str],
+        params: dict[str, Any] | None = None,
+        json_body: Any | None = None,
+        action_label: str = "Supabase 요청",
+    ) -> httpx.Response:
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                if method == "GET":
+                    response = self._client.get(url, headers=headers, params=params)
+                else:
+                    response = self._client.post(url, headers=headers, params=params, json=json_body)
+
+                if response.status_code in {429, 500, 502, 503, 504} and attempt < self.max_retries:
+                    backoff = min(16.0, (1.0 if response.status_code == 429 else 0.5) * (2**attempt))
+                    logger.warning(
+                        "%s 일시 오류 HTTP %d (재시도 %d/%d) -> %.1fs 후 재시도",
+                        action_label,
+                        response.status_code,
+                        attempt + 1,
+                        self.max_retries,
+                        backoff,
+                    )
+                    self._sleep(backoff)
+                    continue
+                return response
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt < self.max_retries:
+                    backoff = min(16.0, 0.5 * (2**attempt))
+                    logger.warning(
+                        "%s 네트워크 오류 (재시도 %d/%d): %s -> %.1fs 후 재시도",
+                        action_label,
+                        attempt + 1,
+                        self.max_retries,
+                        exc,
+                        backoff,
+                    )
+                    self._sleep(backoff)
+                    continue
+                raise SupabaseUpsertError(f"{action_label} 실패: {exc}") from exc
+
+        raise SupabaseUpsertError(f"{action_label} 실패: {last_exc}")
+
+    def fetch_existing_content_ids(
+        self,
+        *,
+        page_size: int = 1000,
+        max_pages: int = 50,
+    ) -> set[str]:
+        """Supabase `public.places`에 이미 적재된 `tour_content_id` 전체 집합을 페이지네이션으로 조회합니다."""
+        existing_ids: set[str] = set()
+        endpoint = f"{self.supabase_url}/rest/v1/{self.table_name}"
+        offset = 0
+
+        for _ in range(max_pages):
+            response = self._request_with_retry(
+                "GET",
+                endpoint,
+                headers=self._headers,
+                params={
+                    "select": "tour_content_id",
+                    "tour_content_id": "not.is.null",
+                    "limit": str(page_size),
+                    "offset": str(offset),
+                },
+                action_label="기존 tour_content_id 조회",
+            )
+            if response.status_code >= 400:
+                raise SupabaseUpsertError(
+                    f"기존 tour_content_id 조회 실패 (HTTP {response.status_code}): {response.text[:300]}"
+                )
+            rows = response.json()
+            if not isinstance(rows, list) or not rows:
+                break
+
+            page_ids: set[str] = set()
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                cid = str(row.get("tour_content_id") or "").strip()
+                if cid:
+                    page_ids.add(cid)
+
+            if page_ids and page_ids.issubset(existing_ids):
+                break
+            existing_ids.update(page_ids)
+
+            if len(rows) < page_size:
+                break
+            offset += page_size
+
+        return existing_ids
 
     def fetch_existing_missions(
         self,
@@ -1576,13 +1748,15 @@ class SupabasePlacesRepository:
         for start in range(0, len(clean_ids), chunk_size):
             chunk = clean_ids[start : start + chunk_size]
             in_expr = "(" + ",".join(chunk) + ")"
-            response = self._client.get(
+            response = self._request_with_retry(
+                "GET",
                 endpoint,
                 headers=self._headers,
                 params={
                     "select": "id,tour_content_id,mission_prompts",
                     "tour_content_id": f"in.{in_expr}",
                 },
+                action_label="기존 미션 조회",
             )
             if response.status_code >= 400:
                 raise SupabaseUpsertError(
@@ -1613,11 +1787,13 @@ class SupabasePlacesRepository:
         total_upserted = 0
         for start in range(0, len(rows), chunk_size):
             chunk = rows[start : start + chunk_size]
-            response = self._client.post(
+            response = self._request_with_retry(
+                "POST",
                 endpoint,
                 headers=headers,
                 params={"on_conflict": "tour_content_id"},
-                json=chunk,
+                json_body=chunk,
+                action_label="Supabase places upsert",
             )
             if response.status_code >= 400:
                 raise SupabaseUpsertError(
@@ -1939,8 +2115,10 @@ def collect_dry_run_records(
     area_codes: list[str] | None = None,
     sigungu_codes: list[str] | None = None,
     content_types: list[str] | None = None,
-) -> tuple[list[RawTourPlace], int, int]:
-    """내장 TourAPI 4.0 표준 샘플 JSON을 파싱·병합해 (유효 레코드, 전체 원본 수, 좌표 필터링 수)를 반환합니다."""
+    existing_content_ids: set[str] | None = None,
+    limit_per_type: int | None = None,
+) -> tuple[list[RawTourPlace], int, int, int]:
+    """내장 TourAPI 4.0 표준 샘플 JSON을 파싱·병합해 (유효 레코드, 전체 원본 수, 좌표 필터링 수, 기존 스킵 수)를 반환합니다."""
     raw_items = extract_tour_items(DRY_RUN_SAMPLE_LIST_RESPONSE)
     filtered_items: list[dict[str, Any]] = []
     for item in raw_items:
@@ -1954,9 +2132,18 @@ def collect_dry_run_records(
 
     valid_records: list[RawTourPlace] = []
     invalid_coord_count = 0
+    skipped_existing_count = 0
+    per_type_counts: dict[str, int] = {}
+    existing_set = existing_content_ids or set()
 
     for item in filtered_items:
         cid = str(item.get("contentid") or "").strip()
+        ctype = str(item.get("contenttypeid") or "12").strip()
+        if limit_per_type is not None and per_type_counts.get(ctype, 0) >= limit_per_type:
+            continue
+        if cid and cid in existing_set:
+            skipped_existing_count += 1
+            continue
         common = DRY_RUN_SAMPLE_COMMON_BY_ID.get(cid, {})
         intro = DRY_RUN_SAMPLE_INTRO_BY_ID.get(cid, {})
         merged = merge_tour_responses(item, common, intro)
@@ -1964,8 +2151,24 @@ def collect_dry_run_records(
             invalid_coord_count += 1
             continue
         valid_records.append(merged)
+        per_type_counts[ctype] = per_type_counts.get(ctype, 0) + 1
 
-    return valid_records, len(filtered_items), invalid_coord_count
+    return valid_records, len(filtered_items), invalid_coord_count, skipped_existing_count
+
+
+def _is_fatal_tour_auth_error(exc: TourAPIError) -> bool:
+    msg = str(exc).upper()
+    return any(
+        marker in msg
+        for marker in (
+            "SERVICE_KEY",
+            "SERVICE KEY",
+            "HTTP 401",
+            "HTTP 403",
+            "인증",
+            "UNREGISTERED",
+        )
+    )
 
 
 def run_pipeline(
@@ -1974,16 +2177,20 @@ def run_pipeline(
     sigungu_codes: list[str] | None = None,
     preset: str = "capital",
     content_types: list[str] | None = None,
-    limit: int = 30,
+    limit: int | None = None,
+    limit_per_type: int | None = None,
     dry_run: bool = False,
+    skip_existing: bool | None = None,
     skip_existing_missions: bool = False,
     mission_batch_size: int = 5,
     mission_delay: float = 1.0,
     tour_delay: float = 0.15,
+    max_retries: int = 3,
     output_json: Path | None = None,
     tour_client: TourAPIClient | None = None,
     mission_generator: GeminiMissionGenerator | None = None,
     repository: SupabasePlacesRepository | None = None,
+    existing_content_ids_override: set[str] | list[str] | None = None,
     existing_missions_override: dict[str, list[str]] | None = None,
 ) -> PipelineSummary:
     """TourAPI 4.0 수집 -> 정제·중복제거 -> Gemini 사진 미션 생성 -> Supabase upsert 전체 파이프라인."""
@@ -1993,109 +2200,20 @@ def run_pipeline(
     active_content_types = content_types or list(DEFAULT_CONTENT_TYPES)
     summary = PipelineSummary(dry_run=dry_run)
 
-    # -------------------------------------------------------------------------
-    # Stage 1: Extract (TourAPI 4.0 또는 --dry-run 내장 표준 샘플)
-    # -------------------------------------------------------------------------
-    valid_records: list[RawTourPlace] = []
-    if dry_run and tour_client is None:
-        logger.info("[DRY-RUN] 내장 TourAPI 4.0 표준 샘플 JSON으로 파이프라인을 실행합니다.")
-        valid_records, raw_fetched, invalid_coords = collect_dry_run_records(
-            area_codes=area_codes,
-            sigungu_codes=sigungu_codes,
-            content_types=active_content_types,
-        )
-        summary.raw_fetched = raw_fetched
-        summary.filtered_invalid_coords = invalid_coords
+    # `--skip-existing` 기본값은 True (기존 `--skip-existing-missions` 단독 호출 하위 호환 유지)
+    resolved_skip_existing = (not skip_existing_missions) if skip_existing is None else skip_existing
+
+    # 수집 수량 상한 계산 (`--limit-per-type` 지정 시 전역 기본 30건 캡을 걸지 않음)
+    effective_per_type_limit = limit_per_type if (limit_per_type is not None and limit_per_type > 0) else None
+    if limit is not None and limit > 0:
+        effective_total_limit: int | None = limit
+    elif effective_per_type_limit is None:
+        effective_total_limit = 30
     else:
-        targets = resolve_collection_targets(
-            area_codes=area_codes,
-            sigungu_codes=sigungu_codes,
-            preset=preset,
-        )
-        api_key = os.getenv("TOUR_API_KEY") or settings.tour_api_key
-        base_url = os.getenv("TOUR_API_BASE_URL") or settings.tour_api_base_url
-        owns_tour_client = tour_client is None
-        client = tour_client or TourAPIClient(
-            api_key=api_key,
-            base_url=base_url,
-            mobile_app=settings.tour_api_mobile_app,
-            request_delay=tour_delay,
-        )
-
-        # 요청 건수를 limit에 맞춰 균등 분배 (여유분 포함)
-        total_slots = max(1, len(targets) * len(active_content_types))
-        per_query_rows = max(2, min(50, math.ceil((limit * 1.5) / total_slots)))
-
-        try:
-            for ac, sc in targets:
-                for ctype in active_content_types:
-                    if len(valid_records) >= limit * 2:
-                        break
-                    logger.info(
-                        "TourAPI areaBasedList2 조회: areaCode=%s, sigunguCode=%s, contentTypeId=%s, rows=%d",
-                        ac,
-                        sc or "ALL",
-                        ctype,
-                        per_query_rows,
-                    )
-                    items = client.fetch_area_based_list(
-                        area_code=ac,
-                        sigungu_code=sc,
-                        content_type_id=ctype,
-                        num_of_rows=per_query_rows,
-                        page_no=1,
-                    )
-                    summary.raw_fetched += len(items)
-
-                    for list_item in items:
-                        if len(valid_records) >= limit * 2:
-                            break
-                        # 좌표 1차 사전 필터링 (불필요한 detailCommon2/detailIntro2 호출 절약)
-                        pre_coords = parse_and_validate_coordinates(
-                            list_item.get("mapy"),
-                            list_item.get("mapx"),
-                            area_code=str(list_item.get("areacode") or ac) or None,
-                        )
-                        if pre_coords is None:
-                            summary.filtered_invalid_coords += 1
-                            continue
-
-                        cid = str(list_item.get("contentid") or "").strip()
-                        if not cid:
-                            summary.filtered_invalid_coords += 1
-                            continue
-
-                        common = client.fetch_detail_common(cid, ctype)
-                        intro = client.fetch_detail_intro(cid, ctype)
-                        merged = merge_tour_responses(
-                            list_item,
-                            common,
-                            intro,
-                            fallback_area_code=ac,
-                            fallback_sigungu_code=sc or "",
-                        )
-                        if merged is None:
-                            summary.filtered_invalid_coords += 1
-                            continue
-                        valid_records.append(merged)
-        finally:
-            if owns_tour_client:
-                client.close()
+        effective_total_limit = None
 
     # -------------------------------------------------------------------------
-    # Stage 2: Clean, Deduplicate & Map to `Place` Schema
-    # -------------------------------------------------------------------------
-    deduped_records, dup_count = deduplicate_tour_records(valid_records)
-    summary.deduplicated_count = dup_count
-
-    if limit > 0:
-        deduped_records = deduped_records[:limit]
-
-    ingested_places = [transform_to_ingested_place(rec) for rec in deduped_records]
-    summary.mapped_count = len(ingested_places)
-
-    # -------------------------------------------------------------------------
-    # Stage 3: Existing Mission Lookup (`--skip-existing-missions`) & Gemini Batch Generation
+    # Stage 0: Supabase 연결 및 기존 적재 tour_content_id 사전 조회 (--skip-existing)
     # -------------------------------------------------------------------------
     repo = repository
     owns_repo = False
@@ -2108,10 +2226,216 @@ def run_pipeline(
             or settings.supabase_anon_key
         )
         if supabase_url and supabase_key:
-            repo = SupabasePlacesRepository(supabase_url=supabase_url, api_key=supabase_key)
+            repo = SupabasePlacesRepository(
+                supabase_url=supabase_url,
+                api_key=supabase_key,
+                max_retries=max_retries,
+            )
             owns_repo = True
 
     try:
+        existing_content_ids: set[str] = {
+            str(cid).strip() for cid in (existing_content_ids_override or ()) if str(cid).strip()
+        }
+        if resolved_skip_existing and repo is not None:
+            fetched_ids = repo.fetch_existing_content_ids()
+            existing_content_ids.update(fetched_ids)
+            logger.info(
+                "Supabase public.places 기존 적재 tour_content_id %d건 사전 조회 완료 (--skip-existing 활성)",
+                len(existing_content_ids),
+            )
+
+        # ---------------------------------------------------------------------
+        # Stage 1: Extract (TourAPI 4.0 페이지네이션 수집 또는 --dry-run 샘플)
+        # ---------------------------------------------------------------------
+        valid_records: list[RawTourPlace] = []
+        if dry_run and tour_client is None:
+            logger.info("[DRY-RUN] 내장 TourAPI 4.0 표준 샘플 JSON으로 파이프라인을 실행합니다.")
+            valid_records, raw_fetched, invalid_coords, skipped_existing = collect_dry_run_records(
+                area_codes=area_codes,
+                sigungu_codes=sigungu_codes,
+                content_types=active_content_types,
+                existing_content_ids=existing_content_ids if resolved_skip_existing else None,
+                limit_per_type=effective_per_type_limit,
+            )
+            summary.raw_fetched = raw_fetched
+            summary.filtered_invalid_coords = invalid_coords
+            summary.skipped_existing_count = skipped_existing
+        else:
+            targets = resolve_collection_targets(
+                area_codes=area_codes,
+                sigungu_codes=sigungu_codes,
+                preset=preset,
+            )
+            api_key = os.getenv("TOUR_API_KEY") or settings.tour_api_key
+            base_url = os.getenv("TOUR_API_BASE_URL") or settings.tour_api_base_url
+            owns_tour_client = tour_client is None
+            client = tour_client or TourAPIClient(
+                api_key=api_key,
+                base_url=base_url,
+                mobile_app=settings.tour_api_mobile_app,
+                request_delay=tour_delay,
+                max_retries=max_retries,
+            )
+
+            total_slots = max(1, len(targets) * len(active_content_types))
+            if effective_per_type_limit is not None:
+                slot_target = effective_per_type_limit
+            else:
+                slot_target = max(2, math.ceil(((effective_total_limit or 30) * 1.5) / total_slots))
+
+            # 대량 수집 시 페이지당 최대 100건까지 요청해 호출 수 절감
+            page_size = min(100, max(20, slot_target))
+            max_pages = 50
+            seen_run_cids: set[str] = set()
+
+            try:
+                for ac, sc in targets:
+                    for ctype in active_content_types:
+                        if effective_total_limit is not None and len(valid_records) >= effective_total_limit * 2:
+                            break
+
+                        collected_for_slot = 0
+                        seen_slot_cids: set[str] = set()
+                        page_no = 1
+
+                        while page_no <= max_pages and collected_for_slot < slot_target:
+                            if effective_total_limit is not None and len(valid_records) >= effective_total_limit * 2:
+                                break
+
+                            logger.info(
+                                "TourAPI areaBasedList2 조회: areaCode=%s, sigunguCode=%s, contentTypeId=%s, page=%d, rows=%d",
+                                ac,
+                                sc or "ALL",
+                                ctype,
+                                page_no,
+                                page_size,
+                            )
+                            try:
+                                items = client.fetch_area_based_list(
+                                    area_code=ac,
+                                    sigungu_code=sc,
+                                    content_type_id=ctype,
+                                    num_of_rows=page_size,
+                                    page_no=page_no,
+                                )
+                            except TourAPIError as exc:
+                                if _is_fatal_tour_auth_error(exc):
+                                    raise
+                                summary.failed_count += 1
+                                logger.error(
+                                    "TourAPI 목록 조회 실패 (areaCode=%s, sigunguCode=%s, type=%s, page=%d): %s",
+                                    ac,
+                                    sc or "ALL",
+                                    ctype,
+                                    page_no,
+                                    mask_service_key(str(exc)),
+                                )
+                                break
+
+                            if not items:
+                                break
+
+                            page_cids = [
+                                str(it.get("contentid") or "").strip()
+                                for it in items
+                                if str(it.get("contentid") or "").strip()
+                            ]
+                            if page_cids and all(c in seen_slot_cids for c in page_cids):
+                                break
+                            seen_slot_cids.update(page_cids)
+
+                            summary.raw_fetched += len(items)
+
+                            for list_item in items:
+                                if collected_for_slot >= slot_target:
+                                    break
+                                if effective_total_limit is not None and len(valid_records) >= effective_total_limit * 2:
+                                    break
+
+                                cid = str(list_item.get("contentid") or "").strip()
+                                if not cid:
+                                    summary.filtered_invalid_coords += 1
+                                    continue
+
+                                # 1) 이미 Supabase에 적재된 장소는 상세 API 및 Gemini 호출을 즉시 스킵 (멱등성 보장)
+                                if resolved_skip_existing and cid in existing_content_ids:
+                                    summary.skipped_existing_count += 1
+                                    continue
+
+                                # 2) 이번 실행 내 중복 contentId는 상세 API 재호출 방지
+                                if cid in seen_run_cids:
+                                    summary.deduplicated_count += 1
+                                    continue
+
+                                # 3) 좌표 1차 사전 필터링 (불필요한 detailCommon2/detailIntro2 호출 절약)
+                                pre_coords = parse_and_validate_coordinates(
+                                    list_item.get("mapy"),
+                                    list_item.get("mapx"),
+                                    area_code=str(list_item.get("areacode") or ac) or None,
+                                )
+                                if pre_coords is None:
+                                    summary.filtered_invalid_coords += 1
+                                    continue
+
+                                try:
+                                    common = client.fetch_detail_common(cid, ctype)
+                                    intro = client.fetch_detail_intro(cid, ctype)
+                                except TourAPIError as exc:
+                                    if _is_fatal_tour_auth_error(exc):
+                                        raise
+                                    summary.failed_count += 1
+                                    logger.warning(
+                                        "TourAPI 상세 조회 실패 (contentId=%s, type=%s): %s",
+                                        cid,
+                                        ctype,
+                                        mask_service_key(str(exc)),
+                                    )
+                                    continue
+
+                                merged = merge_tour_responses(
+                                    list_item,
+                                    common,
+                                    intro,
+                                    fallback_area_code=ac,
+                                    fallback_sigungu_code=sc or "",
+                                )
+                                if merged is None:
+                                    summary.filtered_invalid_coords += 1
+                                    continue
+
+                                seen_run_cids.add(cid)
+                                valid_records.append(merged)
+                                collected_for_slot += 1
+
+                            if len(items) < page_size:
+                                break
+                            page_no += 1
+            finally:
+                if owns_tour_client:
+                    client.close()
+
+        # ---------------------------------------------------------------------
+        # Stage 2: Clean, Deduplicate & Map to `Place` Schema
+        # ---------------------------------------------------------------------
+        deduped_records, dup_count = deduplicate_tour_records(valid_records)
+        summary.deduplicated_count += dup_count
+
+        if effective_total_limit is not None:
+            deduped_records = deduped_records[:effective_total_limit]
+
+        ingested_places: list[IngestedPlace] = []
+        for rec in deduped_records:
+            try:
+                ingested_places.append(transform_to_ingested_place(rec))
+            except Exception as exc:
+                summary.failed_count += 1
+                logger.warning("장소 스키마 매핑 실패 (contentId=%s): %s", rec.content_id, exc)
+        summary.mapped_count = len(ingested_places)
+
+        # ---------------------------------------------------------------------
+        # Stage 3: Existing Mission Lookup (`--skip-existing-missions`) & Gemini Batch Generation
+        # ---------------------------------------------------------------------
         existing_missions: dict[str, list[str]] = dict(existing_missions_override or {})
         if skip_existing_missions and repo is not None and ingested_places:
             cids = [item.tour_content_id for item in ingested_places]
@@ -2150,8 +2474,12 @@ def run_pipeline(
                         model=gemini_model,
                         batch_size=mission_batch_size,
                         delay_seconds=mission_delay,
+                        max_retries=max_retries,
                     )
-                    generated_map = generator.generate_for_places(need_missions)
+                    generated_map = generator.generate_for_places(
+                        need_missions,
+                        tolerate_batch_errors=True,
+                    )
                     for item in need_missions:
                         prompts = generated_map.get(item.place.id)
                         if prompts and len(prompts) >= 2:
@@ -2169,18 +2497,39 @@ def run_pipeline(
         # ---------------------------------------------------------------------
         # Stage 4: Load (Supabase PostgreSQL Upsert 또는 Dry-Run 검증)
         # ---------------------------------------------------------------------
-        rows = [item.to_supabase_row() for item in ingested_places]
-
-        # 모든 정제 장소가 앱의 Pydantic Place 스키마를 통과하는지 최종 검증
+        validated_places: list[IngestedPlace] = []
+        rows: list[dict[str, Any]] = []
         for item in ingested_places:
-            Place.model_validate(item.place.model_dump())
+            try:
+                Place.model_validate(item.place.model_dump())
+                validated_places.append(item)
+                rows.append(item.to_supabase_row())
+            except Exception as exc:
+                summary.failed_count += 1
+                logger.warning("Place Pydantic 최종 검증 실패 (id=%s): %s", item.place.id, exc)
 
         if dry_run:
             summary.upserted_count = len(rows)
             logger.info("[DRY-RUN] Supabase upsert 페이로드 %d건 검증 완료 (실제 DB 쓰기 생략)", len(rows))
         elif repo is not None:
-            summary.upserted_count = repo.upsert_places(rows)
-            logger.info("Supabase public.places 테이블에 %d건 upsert 완료", summary.upserted_count)
+            if not rows:
+                logger.info(
+                    "신규 Supabase upsert 대상 장소가 없습니다 (기존 스킵 %d건).",
+                    summary.skipped_existing_count,
+                )
+            else:
+                chunk_size = 50
+                for start in range(0, len(rows), chunk_size):
+                    chunk = rows[start : start + chunk_size]
+                    try:
+                        summary.upserted_count += repo.upsert_places(chunk, chunk_size=chunk_size)
+                    except SupabaseUpsertError as exc:
+                        err_msg = str(exc)
+                        if "HTTP 401" in err_msg or "HTTP 403" in err_msg:
+                            raise
+                        summary.failed_count += len(chunk)
+                        logger.error("Supabase 청크 upsert 실패 (%d건): %s", len(chunk), err_msg)
+                logger.info("Supabase public.places 테이블에 %d건 upsert 완료", summary.upserted_count)
         else:
             logger.warning(
                 "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY가 미설정되어 DB 업서트를 건너뛰었습니다. "
@@ -2195,7 +2544,7 @@ def run_pipeline(
             )
             logger.info("정제 결과 JSON 저장 완료: %s (%d건)", output_json, len(rows))
 
-        summary.places = ingested_places
+        summary.places = validated_places
         return summary
     finally:
         if owns_repo and repo is not None:
@@ -2220,20 +2569,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--area-code",
         type=str,
         default=None,
-        help="TourAPI 지역코드 (예: 1=서울, 2=인천, 31=경기; 쉼표로 복수 지정 가능: 1,2,31)",
+        help="TourAPI 지역코드 (예: 1=서울, 2=인천, 31=경기; 쉼표로 복수 지정 가능: 1,31)",
     )
     parser.add_argument(
         "--sigungu-code",
         type=str,
         default=None,
-        help="TourAPI 시군구코드 (예: 서울 23=종로, 16=성동, 13=마포, 18=송파, 24=중구)",
+        help="TourAPI 시군구코드 (선택, 예: 서울 23=종로/16=성동, 경기 13=수원/27=파주)",
     )
     parser.add_argument(
         "--preset",
         type=str,
         choices=sorted(COLLECTION_PRESETS.keys()),
         default="capital",
-        help="--area-code 미지정 시 사용할 수집 권역 프리셋 (기본: capital = 서울+인천+경기 주요 권역)",
+        help="--area-code 미지정 시 사용할 수집 권역 프리셋 (기본: capital)",
     )
     parser.add_argument(
         "--content-types",
@@ -2242,15 +2591,27 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="수집할 TourAPI contentTypeId 목록 (기본: 12,14,39 = 관광지, 문화시설, 음식점/카페)",
     )
     parser.add_argument(
+        "--limit-per-type",
+        type=int,
+        default=None,
+        help="대상 권역·contentTypeId별 신규 수집 상한 (대량 수집 시 권장, 예: 100)",
+    )
+    parser.add_argument(
         "--limit",
         type=int,
-        default=30,
-        help="최종 정제·적재할 최대 장소 수 (기본: 30)",
+        default=None,
+        help="전체 최종 적재 최대 장소 수 상한 (--limit-per-type 미지정 시 기본 30)",
+    )
+    parser.add_argument(
+        "--skip-existing",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Supabase public.places에 이미 적재된 tour_content_id는 상세 API·Gemini 호출을 건너뜁니다 (기본: True, 해제: --no-skip-existing).",
     )
     parser.add_argument(
         "--skip-existing-missions",
         action="store_true",
-        help="Supabase DB에 이미 사진 미션이 생성된 장소는 Gemini 호출을 건너뜁니다.",
+        help="--no-skip-existing와 함께 사용 시, 기존 사진 미션이 있는 장소의 Gemini 호출만 건너뜁니다.",
     )
     parser.add_argument(
         "--mission-batch-size",
@@ -2269,6 +2630,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.15,
         help="TourAPI 요청 간 대기 시간(초) (기본: 0.15)",
+    )
+    parser.add_argument(
+        "--max-retries",
+        type=int,
+        default=3,
+        help="429/일시적 네트워크 오류 시 지수 백오프 최대 재시도 횟수 (기본: 3)",
     )
     parser.add_argument(
         "--dry-run",
@@ -2295,14 +2662,17 @@ def format_summary_report(summary: PipelineSummary) -> str:
         "============================================================",
         f"TravelMission TourAPI 4.0 ETL 실행 결과 [{mode_label}]",
         "============================================================",
+        f"- 신규 Upsert 건수        : {summary.upserted_count}",
+        f"- 기존 스킵 건수          : {summary.skipped_existing_count}",
+        f"- 필터링 제외 건수        : {summary.filtered_excluded_count} "
+        f"(좌표 누락/이상치 {summary.filtered_invalid_coords}, 중복 제거 {summary.deduplicated_count})",
+        f"- 실패 건수               : {summary.failed_count}",
+        "------------------------------------------------------------",
         f"- 원본 수집 건수          : {summary.raw_fetched}",
-        f"- 좌표 누락/이상치 필터링 : {summary.filtered_invalid_coords}",
-        f"- 중복 장소 제거          : {summary.deduplicated_count}",
         f"- 스키마 정제 완료        : {summary.mapped_count}",
         f"- Gemini 미션 신규 생성   : {summary.missions_generated}",
         f"- 기존 미션 재사용(스킵)  : {summary.missions_skipped}",
         f"- 오프라인 폴백 미션 적용 : {summary.missions_fallback}",
-        f"- Supabase Upsert 건수    : {summary.upserted_count}",
     ]
     if summary.places:
         lines.append("------------------------------------------------------------")
@@ -2343,11 +2713,14 @@ def main(argv: list[str] | None = None) -> int:
             preset=args.preset,
             content_types=_parse_csv_arg(args.content_types),
             limit=args.limit,
+            limit_per_type=args.limit_per_type,
             dry_run=args.dry_run,
+            skip_existing=args.skip_existing,
             skip_existing_missions=args.skip_existing_missions,
             mission_batch_size=args.mission_batch_size,
             mission_delay=args.mission_delay,
             tour_delay=args.tour_delay,
+            max_retries=args.max_retries,
             output_json=args.output_json,
         )
     except (TourAPIError, SupabaseUpsertError, RuntimeError) as exc:

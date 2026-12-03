@@ -51,7 +51,7 @@ nonisolated enum AppErrorMapper {
             case .networkUnavailable:
                 return UserFriendlyErrorInfo(
                     title: "인증 서버에 연결하지 못했어요",
-                    message: "네트워크 연결이나 백엔드 서버 실행 상태를 확인한 뒤 다시 시도해 주세요.",
+                    message: "네트워크 연결 상태를 확인한 뒤 잠시 후 다시 시도해 주세요.",
                     isRetryable: true
                 )
             case .timedOut:
@@ -72,7 +72,7 @@ nonisolated enum AppErrorMapper {
                 let retryable = statusCode >= 500 || statusCode == 429 || statusCode == 408
                 let fallbackMsg = statusCode >= 500
                     ? "인증 서버에 일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
-                    : "미션 인증 요청을 처리하지 못했어요. (HTTP \(statusCode))"
+                    : "미션 인증 요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요."
                 return UserFriendlyErrorInfo(
                     title: statusCode == 429 ? "잠시 요청이 몰렸어요" : "미션 인증 오류",
                     message: message.isEmpty ? fallbackMsg : message,
@@ -113,7 +113,7 @@ nonisolated enum AppErrorMapper {
                 return UserFriendlyErrorInfo(
                     title: "동행자 방 동기화 오류",
                     message: statusCode >= 500
-                        ? "Supabase 서버에 일시적인 지연이 발생했어요. 잠시 후 다시 시도해 주세요."
+                        ? "동행자 방 연결이 잠시 지연되고 있어요. 잠시 후 다시 시도해 주세요."
                         : roomError.localizedDescription,
                     isRetryable: true
                 )

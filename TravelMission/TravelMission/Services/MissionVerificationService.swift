@@ -80,15 +80,17 @@ enum MissionVerificationAPIError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .invalidURL:
-            "미션 인증 API 주소를 생성할 수 없습니다."
+            "미션 인증 서비스에 연결할 수 없어요. 잠시 후 다시 시도해 주세요."
         case .serverError(let statusCode, let message):
             if message.isEmpty {
-                "인증 서버 응답 오류 (HTTP \(statusCode))"
+                statusCode >= 500
+                    ? "인증 서버에 일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
+                    : "인증 서버 응답이 원활하지 않아요. 잠시 후 다시 시도해 주세요."
             } else {
                 message
             }
         case .networkUnavailable:
-            "백엔드 인증 서버에 연결할 수 없습니다. 네트워크 상태를 확인하고 다시 시도해 주세요."
+            "미션 인증 서비스에 연결할 수 없어요. 네트워크 상태를 확인하고 다시 시도해 주세요."
         case .timedOut:
             "AI 사진 판별 응답이 지연되고 있어요. 잠시 후 다시 시도해 주세요."
         case .invalidImageFormat(let detail):

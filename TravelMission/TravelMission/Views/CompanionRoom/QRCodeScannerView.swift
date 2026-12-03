@@ -98,7 +98,7 @@ struct QRCodeScannerView: View {
                 Text(
                     isCameraAvailable
                         ? "설정에서 카메라 권한을 허용하거나 6자리 초대 코드를 직접 입력해 주세요."
-                        : "iOS 시뮬레이터에서는 6자리 코드를 입력하거나 아래 데모 QR 인식을 체험해 보세요."
+                        : "카메라를 사용할 수 없는 환경에서는 6자리 코드를 입력하거나 아래 체험용 QR로 입장해 보세요."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -110,7 +110,7 @@ struct QRCodeScannerView: View {
                 Button {
                     onDetectedCode(MockRoomStore.demoInviteCode)
                 } label: {
-                    Label("데모 QR 인식 체험 (\(MockRoomStore.demoInviteCode))", systemImage: "qrcode")
+                    Label("체험용 QR로 입장 (\(MockRoomStore.demoInviteCode))", systemImage: "qrcode")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)

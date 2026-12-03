@@ -3,7 +3,6 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
-from app.data.seed_places_seoul import ALL_SEOUL_PLACES, PLACES_BY_REGION
 from app.models.mission import MissionVerifyRequest, MissionVerifyResponse
 from app.services.mission_verifier import (
     MissionVerificationError,
@@ -12,6 +11,7 @@ from app.services.mission_verifier import (
     detect_and_validate_image_format,
     verify_mission,
 )
+from app.services.place_catalog import get_catalog_snapshot, get_places_for_region
 
 router = APIRouter(prefix="/api/missions", tags=["missions"])
 
@@ -163,17 +163,22 @@ async def post_verify_mission(request: Request) -> MissionVerifyResponse:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
-@router.get("/pool", summary="서울 5개 파일럿 권역 사진 미션 풀 조회")
+@router.get("/pool", summary="권역별 사진 미션 풀 조회 (Supabase DB + 시드 폴백)")
 def list_mission_pool(
-    region_slug: str | None = Query(default=None, description="특정 권역 슬러그로 필터링 (미지정 시 전체 5개 권역 반환)")
+    region_slug: str | None = Query(default=None, description="특정 권역 슬러그로 필터링 (미지정 시 등록된 전체 권역 반환)")
 ) -> dict[str, object]:
-    """자체 시드 DB 기반 장소별 사진 미션 문구 풀과 GPS 반경 정보를 반환합니다."""
+    """Supabase `public.places` 및 시드 카탈로그 기반 장소별 사진 미션 문구 풀과 GPS 반경 정보를 반환합니다."""
     if region_slug is not None:
-        places = PLACES_BY_REGION.get(region_slug)
+        places = get_places_for_region(region_slug)
         if places is None:
             raise HTTPException(status_code=404, detail=f"알 수 없는 권역입니다: {region_slug}")
     else:
-        places = ALL_SEOUL_PLACES
+        snapshot = get_catalog_snapshot()
+        places = [
+            place
+            for slug in snapshot.ordered_region_slugs
+            for place in snapshot.places_by_region.get(slug, [])
+        ]
 
     items = [
         {

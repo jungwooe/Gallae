@@ -55,7 +55,11 @@ final class RouteRecommendationViewModel {
     }
 
     var isLiveOptimized: Bool {
-        currentDay.solverStatus.contains("ORTOOLS") || currentDay.solverStatus.contains("SWAPPED_MIN_DETOUR")
+        currentDay.isLiveOptimized
+    }
+
+    var courseBadge: RouteCourseBadgeKind {
+        currentDay.courseBadge
     }
 
     func selectDay(at index: Int) {

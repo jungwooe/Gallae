@@ -89,7 +89,7 @@ final class LocationVerificationManager: NSObject {
                 )
             }
         } catch {
-            gpsState = .unavailable("현재 GPS 좌표를 가져오지 못했어요. 시뮬레이터에서는 아래 '위치 시뮬레이션 허용'을 켜보세요.")
+            gpsState = .unavailable("현재 위치를 가져오지 못했어요. 잠시 후 다시 시도하거나 아래 '현장 도착 미리 체험'을 켜보세요.")
         }
     }
 

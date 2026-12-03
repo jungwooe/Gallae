@@ -99,7 +99,7 @@ struct RouteRecommendationView: View {
                 .animation(swapSpring, value: viewModel.lastSwapNotice)
                 .animation(swapSpring, value: viewModel.swapFeedbackMessage)
 
-                // 하단 Safe Area 끝까지 밀착되는 드래그 시트 + 일차 전환 칩 + 여행 시작 CTA
+                // 드래그 시트 (헤더 + 일차 전환 칩 + 타임라인 리스트)
                 DraggableRouteSheet(
                     route: viewModel.route,
                     currentDay: currentDay,
@@ -107,11 +107,9 @@ struct RouteRecommendationView: View {
                     selectedPlaceID: viewModel.selectedPlaceID,
                     swappingStopIndex: viewModel.swappingStopIndex,
                     isRerollingRoute: viewModel.isRerollingRoute,
-                    isLiveOptimized: viewModel.isLiveOptimized,
-                    isCreatingRoom: viewModel.isCreatingRoom,
+                    courseBadge: viewModel.courseBadge,
                     detent: $sheetDetent,
                     containerHeight: geometry.size.height,
-                    bottomSafeAreaInset: geometry.safeAreaInsets.bottom,
                     onSelectDay: { dayIndex in
                         withAnimation(selectionSpring) {
                             viewModel.selectDay(at: dayIndex)
@@ -146,15 +144,22 @@ struct RouteRecommendationView: View {
                         Task {
                             await viewModel.rerollRoute()
                         }
-                    },
-                    onStartTrip: {
-                        Task {
-                            await viewModel.startTripAndCreateRoom(hostNickname: savedNickname)
-                        }
                     }
                 )
             }
             .animation(swapSpring, value: currentDay.id)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            RouteStartTripBottomBar(
+                isCreatingRoom: viewModel.isCreatingRoom,
+                isDisabled: viewModel.isCreatingRoom || viewModel.swappingStopIndex != nil || viewModel.isRerollingRoute,
+                onStartTrip: {
+                    HapticsManager.shared.playSelectionTick()
+                    Task {
+                        await viewModel.startTripAndCreateRoom(hostNickname: savedNickname)
+                    }
+                }
+            )
         }
         .navigationTitle(viewModel.route.totalDays > 1 ? "AI 추천 동선 · \(viewModel.route.totalDays)일" : "AI 추천 동선")
         .navigationBarTitleDisplayMode(.inline)

@@ -439,6 +439,33 @@ nonisolated struct DayRoute: Identifiable, Codable, Hashable, Sendable {
     var polylineCoordinates: [CLLocationCoordinate2D] {
         routePolyline.map(\.coordinate)
     }
+
+    var isLiveOptimized: Bool {
+        solverStatus.contains("ORTOOLS") || solverStatus.contains("SWAPPED_MIN_DETOUR")
+    }
+
+    var courseBadge: RouteCourseBadgeKind {
+        isLiveOptimized ? .aiOptimized : .curated
+    }
+}
+
+nonisolated enum RouteCourseBadgeKind: Equatable, Sendable {
+    case aiOptimized
+    case curated
+
+    var title: String {
+        switch self {
+        case .aiOptimized: "AI 맞춤 동선"
+        case .curated: "큐레이션 코스"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .aiOptimized: "sparkles"
+        case .curated: "map.fill"
+        }
+    }
 }
 
 nonisolated struct RoutePlan: Identifiable, Codable, Hashable, Sendable {

@@ -16,6 +16,7 @@ from google.genai import types
 from app.core.config import get_settings
 from app.data.seed_places_seoul import PLACES_BY_ID
 from app.models.mission import GeminiMissionJudgment, MissionVerifyResponse
+from app.services.place_catalog import get_place_by_id
 
 # 서울 골목 권역 기본 반경 150m, 공원·대형 장소 250m
 DEFAULT_ALLEY_RADIUS_METERS = 150
@@ -164,9 +165,10 @@ def resolve_allowed_radius_meters(
         return DEFAULT_ALLEY_RADIUS_METERS
 
     if place_id:
-        normalized_id = place_id.strip().lower()
-        seed_place = PLACES_BY_ID.get(normalized_id)
-        if seed_place is not None and getattr(seed_place, "is_large_venue", False):
+        cleaned_id = place_id.strip()
+        normalized_id = cleaned_id.lower()
+        catalog_place = get_place_by_id(cleaned_id) or PLACES_BY_ID.get(normalized_id)
+        if catalog_place is not None and getattr(catalog_place, "is_large_venue", False):
             return LARGE_VENUE_RADIUS_METERS
         if normalized_id in LARGE_VENUE_PLACE_IDS:
             return LARGE_VENUE_RADIUS_METERS

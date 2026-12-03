@@ -43,9 +43,11 @@ enum RouteAPIError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .invalidURL:
-            "올바르지 않은 동선 API 주소입니다."
+            "추천 동선 서비스 주소가 올바르지 않아요."
         case .invalidResponse(let statusCode):
-            "동선 최적화 서버 응답 오류 (HTTP \(statusCode))"
+            statusCode >= 500
+                ? "추천 동선을 불러오는 중 일시적인 오류가 발생했어요."
+                : "추천 동선을 불러오지 못했어요. 잠시 후 다시 시도해 주세요."
         case .noAlternativeFound:
             "이동수단 제약 조건을 만족하는 대체 장소를 찾지 못했습니다."
         }
@@ -301,7 +303,7 @@ enum LocalRouteFallbackPlanner {
         let totalTravel = days.reduce(0) { $0 + $1.totalTravelMinutes }
         let totalStay = days.reduce(0) { $0 + $1.totalStayMinutes }
         let note: String? = dayCount > 1
-            ? "\(dayCount)일 일정에 맞춰 서울 5개 파일럿 권역을 겹치지 않게 구성했어요."
+            ? "\(dayCount)일 일정에 맞춰 서울 인기 권역을 겹치지 않게 구성했어요."
             : nil
 
         return RoutePlan(

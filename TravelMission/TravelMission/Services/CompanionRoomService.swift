@@ -45,17 +45,17 @@ enum CompanionRoomError: LocalizedError, Sendable {
         case .emptyNickname:
             "동행자 보드에 표시될 닉네임을 입력해 주세요."
         case .invalidRequest:
-            "방 연동 요청 URL을 생성할 수 없습니다."
+            "동행자 방에 연결할 수 없어요. 잠시 후 다시 시도해 주세요."
         case .networkUnavailable:
             "인터넷 연결이 불안정해 동행자 방과 통신하지 못했어요. 네트워크를 확인하고 다시 시도해 주세요."
         case .timedOut:
-            "실시간 동기화 서버 응답이 지연되고 있어요. 잠시 후 다시 시도해 주세요."
+            "실시간 동기화 응답이 지연되고 있어요. 잠시 후 다시 시도해 주세요."
         case .temporarySupabaseOutage:
-            "실시간 서버(Supabase)에 일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
+            "동행자 방 연결에 일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
         case .serverError(let statusCode, let message):
             statusCode >= 500
-                ? "실시간 서버에 일시적인 지연이 발생했어요 (HTTP \(statusCode)). 잠시 후 다시 시도해 주세요."
-                : "동행자 방 동기화 오류 (HTTP \(statusCode)): \(message)"
+                ? "동행자 방 연결이 잠시 지연되고 있어요. 잠시 후 다시 시도해 주세요."
+                : (message.isEmpty ? "동행자 방 정보를 불러오지 못했어요." : "동행자 방 정보를 불러오지 못했어요. \(message)")
         }
     }
 }

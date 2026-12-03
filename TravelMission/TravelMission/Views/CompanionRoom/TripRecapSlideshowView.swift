@@ -464,7 +464,7 @@ struct TripRecapSlideshowView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Text("스토리지: \(mediaStorage.providerName)")
+                Text("사진 보관 위치: \(mediaStorage.providerName)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -502,7 +502,7 @@ struct TripRecapSlideshowView: View {
             if isExporting {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("AVFoundation으로 리캡 영상을 합성하고 있어요...")
+                        Text("추억 리캡 영상을 만들고 있어요...")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
                         Spacer()

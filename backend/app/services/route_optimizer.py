@@ -322,6 +322,23 @@ def _select_day_places(
             if anchor_pair:
                 break
 
+    # 우선순위 3.5: 신규 DB 권역(300m 격자 경계)에서 클러스터 문자열이 다르더라도 실제 거리 <= 350m인 쌍 우선
+    if anchor_pair is None:
+        close_pairs: list[tuple[float, Place, Place]] = []
+        for a in pool:
+            for b in pool:
+                if a.id == b.id:
+                    continue
+                if haversine_km(a.lat, a.lng, b.lat, b.lng) <= FIRST_TO_SECOND_MAX_KM:
+                    bonus = 1.5 if (a.category == "attraction" and b.category == "restaurant") else (
+                        0.8 if a.category == "attraction" else 0.0
+                    )
+                    close_pairs.append((rank_score(a, morning_open_bonus(a)) + rank_score(b, bonus), a, b))
+        if close_pairs:
+            close_pairs.sort(key=lambda item: (-item[0], item[1].lat, item[2].lat))
+            pick_idx = (variation_seed % min(len(close_pairs), 3)) if variation_seed is not None else 0
+            anchor_pair = (close_pairs[pick_idx][1], close_pairs[pick_idx][2])
+
     if anchor_pair is None:
         # 극단적 예외 방어: 가장 가까운 2개 선택
         pair_candidates = sorted(
@@ -453,6 +470,9 @@ def _prune_to_walkable_subset(
             return updated
 
     # 브릿지가 없다면 연결된 컴포넌트만 유지 (도보 20분/1.4km 엄격 준수)
+    # 단, 광역 권역(예: 경기 외곽)에서 가장 가까운 2곳조차 1.4km 초과이면 최소 2곳([first, second]) 유지
+    if len(reachable) < 2 and second_id in by_id and second_id not in reachable_ids:
+        return [first, by_id[second_id]]
     return reachable
 
 
@@ -539,12 +559,29 @@ def _solve_day_with_ortools(
     routing.SetArcCostEvaluatorOfAllVehicles(transit_dist_idx)
 
     # 1. 공통 제약: 1차 → 2차 같은 클러스터 350m 이내 앵커 쌍 강제 고정
-    first_node = id_to_node[anchor_pair_ids[0]]
-    second_node = id_to_node[anchor_pair_ids[1]]
-    first_routing_idx = manager.NodeToIndex(first_node)
-    second_routing_idx = manager.NodeToIndex(second_node)
-    solver.Add(routing.NextVar(routing.Start(0)) == first_routing_idx)
-    solver.Add(routing.NextVar(first_routing_idx) == second_routing_idx)
+    first_node = id_to_node.get(anchor_pair_ids[0])
+    second_node = id_to_node.get(anchor_pair_ids[1])
+    if first_node is not None and second_node is not None:
+        # 도보 전용인데 광역 권역 특성상 1차→2차 간선 자체가 1.4km 초과이면 제약 폴백으로 안전 위임
+        if transport == "walking" and distance_matrix[first_node][second_node] >= 10_000_000:
+            fallback_ordered = _build_constrained_fallback_order(
+                places=places,
+                anchor_pair_ids=anchor_pair_ids,
+                lunch_id=lunch_id,
+                dinner_id=dinner_id,
+                transport=transport,
+            )
+            return _build_sequential_schedule(
+                ordered_places=fallback_ordered,
+                transport=transport,
+                start_min_of_day=start_min_of_day,
+                lunch_id=lunch_id,
+                dinner_id=dinner_id,
+            ), "CONSTRAINED_FALLBACK"
+        first_routing_idx = manager.NodeToIndex(first_node)
+        second_routing_idx = manager.NodeToIndex(second_node)
+        solver.Add(routing.NextVar(routing.Start(0)) == first_routing_idx)
+        solver.Add(routing.NextVar(first_routing_idx) == second_routing_idx)
 
     # 2. 도보 전용 제약: 1.4km 또는 20분 초과 간선 도메인 제거 (엄격 적용)
     if transport == "walking":
@@ -656,8 +693,14 @@ def _build_constrained_fallback_order(
     transport: TransportMode,
 ) -> list[Place]:
     by_id = {p.id: p for p in places}
-    ordered = [by_id[anchor_pair_ids[0]], by_id[anchor_pair_ids[1]]]
-    remaining = [p for p in places if p.id not in anchor_pair_ids]
+    ordered: list[Place] = []
+    for aid in anchor_pair_ids:
+        if aid in by_id and by_id[aid] not in ordered:
+            ordered.append(by_id[aid])
+    if not ordered and places:
+        ordered.append(places[0])
+    ordered_ids = {p.id for p in ordered}
+    remaining = [p for p in places if p.id not in ordered_ids]
 
     # 저녁 식당은 마지막에 배치하도록 분리
     dinner_place = by_id.get(dinner_id) if dinner_id and dinner_id not in anchor_pair_ids else None
@@ -806,13 +849,25 @@ def _regions_for_multiday(start_region_slug: str, day_count: int) -> list[str]:
     available_slugs = get_ordered_region_slugs() or list(REGION_ORDER)
     if start_region_slug not in available_slugs:
         start_region_slug = "seochon-buamdong"
-    start_idx = available_slugs.index(start_region_slug)
-    rotated = available_slugs[start_idx:] + available_slugs[:start_idx]
+    if day_count <= 1:
+        return [start_region_slug]
+
+    # 2일차 이후 자동 배정은 최소 2곳 이상 장소를 보유한 권역을 우선 후보로 사용
+    viable_slugs = [
+        slug
+        for slug in available_slugs
+        if slug == start_region_slug or len(get_places_for_region(slug) or []) >= 2
+    ]
+    if not viable_slugs:
+        viable_slugs = available_slugs
+
+    start_idx = viable_slugs.index(start_region_slug)
+    rotated = viable_slugs[start_idx:] + viable_slugs[:start_idx]
     return [rotated[i % len(rotated)] for i in range(day_count)]
 
 
 def recommend_route(req: RouteRecommendRequest) -> RouteRecommendResponse:
-    """여행 기간(1~5일)에 맞춰 일차별 서울 5개 권역 OR-Tools 최적 동선을 생성합니다."""
+    """여행 기간(1~5일)에 맞춰 일차별 서울·경기 및 DB 등록 권역 OR-Tools 최적 동선을 생성합니다."""
     start_min = parse_start_minutes(req.start_time)
     total_days = DURATION_TO_DAYS.get(req.duration, 1)
     day_regions = _regions_for_multiday(req.region_slug, total_days)
@@ -863,7 +918,12 @@ def recommend_route(req: RouteRecommendRequest) -> RouteRecommendResponse:
     note: str | None = None
     if total_days > 1:
         names = " → ".join(d.region_name for d in day_routes)
-        note = f"{total_days}일 일정에 맞춰 서울 5개 파일럿 권역을 겹치지 않게 구성했어요 ({names})."
+        cities = {
+            (get_region_by_slug(d.region_slug).city if get_region_by_slug(d.region_slug) else "서울특별시")
+            for d in day_routes
+        }
+        area_label = "서울 인기 권역" if cities == {"서울특별시"} else "인기 여행 권역"
+        note = f"{total_days}일 일정에 맞춰 {area_label}을 겹치지 않게 구성했어요 ({names})."
 
     primary_slug = day_routes[0].region_slug
     return RouteRecommendResponse(

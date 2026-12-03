@@ -8,8 +8,8 @@ enum RouteSheetDetent: CaseIterable, Equatable {
     var heightFraction: CGFloat {
         switch self {
         case .compact: 0.28
-        case .half: 0.50
-        case .expanded: 0.85
+        case .half: 0.68
+        case .expanded: 0.88
         }
     }
 }
@@ -21,18 +21,15 @@ struct DraggableRouteSheet: View {
     let selectedPlaceID: String?
     let swappingStopIndex: Int?
     let isRerollingRoute: Bool
-    let isLiveOptimized: Bool
-    let isCreatingRoom: Bool
+    let courseBadge: RouteCourseBadgeKind
     @Binding var detent: RouteSheetDetent
     let containerHeight: CGFloat
-    let bottomSafeAreaInset: CGFloat
     let onSelectDay: (Int) -> Void
     let onSelectStop: (RouteStopItem) -> Void
     let onOpenDetail: (Int, RouteStopItem) -> Void
     let onNavigateStop: (RouteStopItem) -> Void
     let onSwapStop: (Int) -> Void
     let onRerollRoute: (() -> Void)?
-    let onStartTrip: () -> Void
 
     @State private var dragTranslation: CGFloat = 0
     @State private var lastCrossedDetent: RouteSheetDetent?
@@ -44,9 +41,15 @@ struct DraggableRouteSheet: View {
     private var currentHeight: CGFloat {
         let base = containerHeight * detent.heightFraction
         let proposed = base - dragTranslation
-        let minH = containerHeight * RouteSheetDetent.compact.heightFraction * 0.88
-        let maxH = containerHeight * RouteSheetDetent.expanded.heightFraction * 1.02
-        return min(max(proposed, minH), maxH)
+        let minH = max(
+            containerHeight * RouteSheetDetent.compact.heightFraction * 0.88,
+            min(148, containerHeight * 0.45)
+        )
+        let maxH = min(
+            containerHeight * RouteSheetDetent.expanded.heightFraction * 1.02,
+            containerHeight
+        )
+        return min(max(proposed, minH), max(minH, maxH))
     }
 
     var body: some View {
@@ -128,8 +131,8 @@ struct DraggableRouteSheet: View {
                     .frame(maxWidth: 680)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
-                    .padding(.top, 14)
-                    .padding(.bottom, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 20)
                 }
                 .onChange(of: selectedPlaceID) { _, newID in
                     guard let newID else { return }
@@ -142,11 +145,8 @@ struct DraggableRouteSheet: View {
                     }
                 }
             }
-
-            // 하단 고정 CTA: [이 코스로 여행 시작하기]
-            startTripBottomBar
         }
-        .frame(height: max(currentHeight, 190))
+        .frame(height: currentHeight)
         .frame(maxWidth: .infinity)
         .background {
             // 하단 Safe Area 끝까지 완전히 밀착시켜 지도가 아래로 비치지 않도록 처리
@@ -176,14 +176,14 @@ struct DraggableRouteSheet: View {
     // MARK: - 시트 헤더 (일차 전환 탭 포함)
 
     private var sheetHeader: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 8) {
             Capsule()
                 .fill(Color(.tertiaryLabel))
                 .frame(width: 36, height: 5)
                 .padding(.top, 8)
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 7) {
                 // 다일 여행(1박 2일 이상)일 때 1일차 / 2일차 / 3일차 전환 칩 바 표시
                 if route.days.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -205,7 +205,7 @@ struct DraggableRouteSheet: View {
                                     }
                                     .foregroundStyle(isSelected ? .white : .primary)
                                     .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
+                                    .padding(.vertical, 6)
                                     .background {
                                         if isSelected {
                                             Capsule()
@@ -226,17 +226,14 @@ struct DraggableRouteSheet: View {
                     }
                 }
 
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
                     Text(currentDay.regionName)
                         .font(.title3.weight(.bold))
                         .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.88)
 
-                    Text(isLiveOptimized ? "OR-Tools 최적화" : "시드 동선")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    CourseOriginBadge(badge: courseBadge)
 
                     Spacer(minLength: 4)
 
@@ -289,7 +286,7 @@ struct DraggableRouteSheet: View {
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 18)
-            .padding(.bottom, 12)
+            .padding(.bottom, 10)
         }
     }
 
@@ -333,50 +330,89 @@ struct DraggableRouteSheet: View {
             ? .easeOut(duration: 0.16)
             : .spring(response: 0.36, dampingFraction: 0.80)
     }
+}
 
-    private var startTripBottomBar: some View {
-        VStack(spacing: 0) {
+// MARK: - 하단 고정 CTA 바 (safeAreaInset 전용 · 이중 여백 제거)
+
+struct RouteStartTripBottomBar: View {
+    let isCreatingRoom: Bool
+    let isDisabled: Bool
+    let onStartTrip: () -> Void
+
+    var body: some View {
+        Button(action: onStartTrip) {
+            HStack(spacing: 8) {
+                if isCreatingRoom {
+                    ProgressView()
+                        .tint(.white)
+                        .controlSize(.small)
+                    Text("동행자 방 생성 중...")
+                        .font(.headline)
+                } else {
+                    Image(systemName: "flag.checkered.2.crossed")
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityHidden(true)
+
+                    Text("이 코스로 여행 시작하기")
+                        .font(.headline)
+
+                    Image(systemName: "arrow.right")
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(
+                Color.accentColor,
+                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+            )
+            .frame(maxWidth: 680)
+        }
+        .buttonStyle(.tactileSelection)
+        .disabled(isDisabled)
+        .accessibilityLabel(isCreatingRoom ? "동행자 방 생성 중" : "이 코스로 여행 시작하기")
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
             Rectangle()
                 .fill(Color(.separator).opacity(0.45))
                 .frame(height: 0.5)
-
-            Button(action: onStartTrip) {
-                HStack(spacing: 8) {
-                    if isCreatingRoom {
-                        ProgressView()
-                            .tint(.white)
-                            .controlSize(.small)
-                        Text("동행자 방 생성 중...")
-                            .font(.headline)
-                    } else {
-                        Image(systemName: "flag.checkered.2.crossed")
-                            .font(.subheadline.weight(.semibold))
-                            .accessibilityHidden(true)
-
-                        Text("이 코스로 여행 시작하기")
-                            .font(.headline)
-
-                        Image(systemName: "arrow.right")
-                            .font(.subheadline.weight(.semibold))
-                            .accessibilityHidden(true)
-                    }
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: 680)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .background(
-                    Color.accentColor,
-                    in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-                )
-            }
-            .buttonStyle(.tactileSelection)
-            .disabled(isCreatingRoom || swappingStopIndex != nil || isRerollingRoute)
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
-            .padding(.bottom, max(bottomSafeAreaInset, 10) + 4)
         }
-        .background(.ultraThinMaterial)
+    }
+}
+
+private struct CourseOriginBadge: View {
+    let badge: RouteCourseBadgeKind
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: badge.iconName)
+                .font(.caption2.weight(.semibold))
+                .accessibilityHidden(true)
+
+            Text(badge.title)
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(Color.accentColor)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(Color.accentColor.opacity(0.12), in: Capsule())
+        .fixedSize(horizontal: true, vertical: false)
+        .contentTransition(.opacity)
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.35, dampingFraction: 0.78),
+            value: badge
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(badge.title)
     }
 }
 
@@ -427,7 +463,7 @@ private struct TimelineStopRow: View {
                             .fill(Color(.separator).opacity(0.6))
                             .frame(width: 2)
                     }
-                    .frame(width: 44, height: 28)
+                    .frame(width: 44, height: 24)
 
                     HStack(spacing: 5) {
                         Image(systemName: stop.travelModeFromPrev.iconName)
@@ -522,7 +558,7 @@ private struct RouteStopCard: View {
     let onSwap: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .top, spacing: 8) {
                 Button(action: onSelect) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -628,7 +664,7 @@ private struct RouteStopCard: View {
                 .accessibilityLabel("\(stop.place.name) 다른 곳으로 바꾸기")
             }
         }
-        .padding(14)
+        .padding(12)
         .background(
             isSelected ? Color.accentColor.opacity(0.08) : Color(.secondarySystemGroupedBackground),
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)

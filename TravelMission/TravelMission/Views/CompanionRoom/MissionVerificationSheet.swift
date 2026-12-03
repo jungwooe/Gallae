@@ -191,7 +191,7 @@ struct MissionVerificationSheet: View {
             .alert("카메라를 사용할 수 없어요", isPresented: $showCameraUnavailableAlert) {
                 Button("확인", role: .cancel) {}
             } message: {
-                Text("iOS 시뮬레이터나 카메라가 없는 기기에서는 '사진 보관함'에서 인증 사진을 선택해 주세요.")
+                Text("카메라를 사용할 수 없는 경우 '사진 보관함'에서 인증 사진을 선택해 주세요.")
             }
             .mapNavigationDialog(destination: $mapDestination)
             .onChange(of: selectedPhotoItem) { _, newItem in
@@ -224,7 +224,7 @@ struct MissionVerificationSheet: View {
                         .symbolEffect(.variableColor.iterative.reversing, isActive: isVerifying)
                         .accessibilityHidden(true)
 
-                    Text("Gemini AI가 사진을 확인하고 있어요...")
+                    Text("AI가 미션 사진을 확인하고 있어요...")
                         .font(.headline)
                 } else {
                     Image(systemName: "checkmark.shield.fill")
@@ -593,11 +593,11 @@ private struct GPSProximityCheckCard: View {
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("위치 시뮬레이션 허용")
+                    Text("현장 도착 미리 체험")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.primary)
 
-                    Text("시뮬레이터 테스트용 · 목적지 반경 내 현장 도착 상태로 시뮬레이션")
+                    Text("목적지 반경 내 도착 상태로 미션을 미리 체험해 보세요")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -605,7 +605,7 @@ private struct GPSProximityCheckCard: View {
 
                 Spacer(minLength: 6)
 
-                Toggle("위치 시뮬레이션 허용", isOn: $isSimulationEnabled)
+                Toggle("현장 도착 미리 체험", isOn: $isSimulationEnabled)
                     .labelsHidden()
                     .tint(Color.accentColor)
             }
@@ -652,7 +652,7 @@ private struct GPSProximityCheckCard: View {
         case .idle, .checking:
             return "현재 위치 반경 측정 중..."
         case .withinRadius(_, _, _, let simulated):
-            return simulated ? "현장 도착 확인 (시뮬레이션)" : "현장 반경 내 도착 확인!"
+            return simulated ? "현장 도착 확인 (체험 모드)" : "현장 반경 내 도착 확인!"
         case .outOfRange:
             return "아직 목적지 반경 밖이에요"
         case .permissionDenied:
@@ -665,15 +665,15 @@ private struct GPSProximityCheckCard: View {
     private var statusSubtitle: String {
         switch gpsState {
         case .idle, .checking:
-            return "CoreLocation으로 목적지까지 직선 거리를 계산하고 있어요."
+            return "현재 위치에서 목적지까지의 거리를 확인하고 있어요."
         case .withinRadius(_, let allowed, _, let simulated):
             return simulated
-                ? "디버그 시뮬레이션 모드로 \(allowed)m 이내 도착이 확인되었어요."
+                ? "위치 체험 모드로 \(allowed)m 이내 도착이 확인되었어요."
                 : "허용 반경 \(allowed)m 이내에 있어요. 이제 인증 사진을 올려주세요!"
         case .outOfRange(_, let allowed, _):
-            return "반경 \(allowed)m 이내로 이동하거나 시뮬레이터에서는 아래 토글을 켜주세요."
+            return "반경 \(allowed)m 이내로 이동하거나 아래 체험 모드를 켜주세요."
         case .permissionDenied:
-            return "설정에서 '앱을 사용하는 동안' 위치 권한을 허용하거나 시뮬레이션 토글을 켜주세요."
+            return "설정에서 '앱을 사용하는 동안' 위치 권한을 허용하거나 아래 체험 모드를 켜주세요."
         case .unavailable(let reason):
             return reason
         }

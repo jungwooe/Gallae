@@ -74,7 +74,7 @@ struct RouteMapView: View {
         let lngSpan = max((maxLng - minLng) * 1.55, 0.012)
 
         // 하단 시트가 가리는 영역만큼 지도 중심을 남쪽으로 내려 마커가 상단에 여유 있게 보이도록 보정
-        let southBias = latSpan * Double(min(max(sheetHeightFraction, 0.25), 0.55)) * 0.42
+        let southBias = latSpan * Double(min(max(sheetHeightFraction, 0.25), 0.68)) * 0.44
         let center = CLLocationCoordinate2D(
             latitude: (minLat + maxLat) / 2 - southBias,
             longitude: (minLng + maxLng) / 2
@@ -96,7 +96,7 @@ struct RouteMapView: View {
 
     private func focusCamera(on stop: RouteStopItem) {
         let span = MKCoordinateSpan(latitudeDelta: 0.014, longitudeDelta: 0.014)
-        let southBias = span.latitudeDelta * Double(min(max(sheetHeightFraction, 0.25), 0.55)) * 0.35
+        let southBias = span.latitudeDelta * Double(min(max(sheetHeightFraction, 0.25), 0.68)) * 0.36
         let center = CLLocationCoordinate2D(
             latitude: stop.place.lat - southBias,
             longitude: stop.place.lng

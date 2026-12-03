@@ -1,4 +1,5 @@
 import base64
+from collections.abc import Generator
 
 import pytest
 from fastapi.testclient import TestClient
@@ -6,6 +7,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.models.mission import GeminiMissionJudgment
 from app.services import mission_verifier
+from app.services.place_catalog import set_supabase_places_fetcher
 
 client = TestClient(app)
 
@@ -19,8 +21,11 @@ SAMPLE_WEBP_B64 = base64.b64encode(SAMPLE_WEBP_BYTES).decode("ascii")
 
 
 @pytest.fixture(autouse=True)
-def clear_soft_lock() -> None:
+def clear_soft_lock() -> Generator[None, None, None]:
     mission_verifier.reset_soft_lock_state()
+    set_supabase_places_fetcher(lambda: [])
+    yield
+    set_supabase_places_fetcher(None)
 
 
 def test_haversine_distance_unit_accuracy() -> None:
@@ -294,3 +299,33 @@ def test_mission_pool_endpoint_covers_all_five_pilot_regions() -> None:
         "jamsil-songridangil",
         "ikseon-euljiro",
     }
+
+
+def test_mission_pool_and_radius_support_new_gyeonggi_db_region() -> None:
+    set_supabase_places_fetcher(
+        lambda: [
+            {
+                "id": "tour-gyeonggi-126535",
+                "region_slug": "gyeonggi-suwon",
+                "cluster": "gyeonggi-suwon-c001001",
+                "name": "수원 화성행궁",
+                "category": "attraction",
+                "lat": 37.28215,
+                "lng": 127.01382,
+                "address": "경기도 수원시 팔달구 정조로 825",
+                "stay_minutes": 70,
+                "is_large_venue": True,
+                "signature": "조선 최대 규모의 행궁",
+                "description": "수원 화성 대표 유적지",
+                "mission_prompts": ["신풍루 정문 앞 인증샷 찍기", "행궁 돌담길 스냅 남기기"],
+            }
+        ]
+    )
+
+    pool_resp = client.get("/api/missions/pool", params={"region_slug": "gyeonggi-suwon"})
+    assert pool_resp.status_code == 200
+    body = pool_resp.json()
+    assert body["count"] == 1
+    assert body["items"][0]["place_id"] == "tour-gyeonggi-126535"
+    assert body["items"][0]["allowed_radius_meters"] == 250
+    assert mission_verifier.resolve_allowed_radius_meters(place_id="tour-gyeonggi-126535") == 250

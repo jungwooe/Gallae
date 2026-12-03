@@ -25,9 +25,11 @@ from scripts.fetch_tour_api import (
     SupabasePlacesRepository,
     TourAPIClient,
     TourAPIError,
+    build_arg_parser,
     classify_category,
     deduplicate_tour_records,
     extract_tour_items,
+    format_summary_report,
     main,
     mask_service_key,
     merge_tour_responses,
@@ -654,3 +656,476 @@ def test_dry_run_cli_filters_deduplicates_and_writes_output_json(tmp_path: Path)
     # 서울(area_code=1)만 필터링되었고 모든 레코드에 2~3개 미션 포함
     assert all(row["area_code"] == "1" for row in saved)
     assert all(2 <= len(row["mission_prompts"]) <= 3 for row in saved)
+
+
+def test_cli_arg_parser_supports_bulk_collection_options_and_skip_existing_default_true() -> None:
+    parser = build_arg_parser()
+    default_args = parser.parse_args([])
+    assert default_args.skip_existing is True
+    assert default_args.content_types == "12,14,39"
+    assert default_args.limit_per_type is None
+
+    bulk_args = parser.parse_args(
+        [
+            "--area-code",
+            "31",
+            "--sigungu-code",
+            "13",
+            "--content-types",
+            "12,14,39",
+            "--limit-per-type",
+            "100",
+            "--no-skip-existing",
+        ]
+    )
+    assert bulk_args.area_code == "31"
+    assert bulk_args.sigungu_code == "13"
+    assert bulk_args.content_types == "12,14,39"
+    assert bulk_args.limit_per_type == 100
+    assert bulk_args.skip_existing is False
+
+
+def test_pipeline_skip_existing_skips_detail_api_gemini_and_upsert() -> None:
+    detail_requested_ids: list[str] = []
+    gemini_requested_ids: list[str] = []
+    upserted_payloads: list[list[dict[str, Any]]] = []
+
+    def supabase_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            assert request.url.params["select"] == "tour_content_id"
+            # 126508(경복궁)은 이미 Supabase public.places에 적재된 상태
+            return httpx.Response(200, json=[{"tour_content_id": "126508"}])
+        if request.method == "POST":
+            body = json.loads(request.content.decode("utf-8"))
+            upserted_payloads.append(body)
+            return httpx.Response(201, json=body)
+        return httpx.Response(405)
+
+    def tour_handler(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.rsplit("/", 1)[-1]
+        if op == "areaBasedList2":
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {
+                            "items": {
+                                "item": [
+                                    {
+                                        "contentid": "126508",
+                                        "contenttypeid": "12",
+                                        "title": "경복궁",
+                                        "areacode": "1",
+                                        "sigungucode": "23",
+                                        "addr1": "서울특별시 종로구 사직로 161",
+                                        "mapx": "126.977041",
+                                        "mapy": "37.579617",
+                                    },
+                                    {
+                                        "contentid": "129854",
+                                        "contenttypeid": "12",
+                                        "title": "대림미술관",
+                                        "areacode": "1",
+                                        "sigungucode": "23",
+                                        "addr1": "서울특별시 종로구 자하문로4길 21",
+                                        "mapx": "126.973520",
+                                        "mapy": "37.577510",
+                                    },
+                                ]
+                            }
+                        },
+                    }
+                },
+            )
+        cid = request.url.params["contentId"]
+        detail_requested_ids.append(f"{op}:{cid}")
+        if op == "detailCommon2":
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {"items": {"item": {"contentid": cid, "overview": f"{cid} 소개"}}},
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "header": {"resultCode": "0000", "resultMsg": "OK"},
+                    "body": {"items": {"item": {"contentid": cid, "usetime": "10:00 ~ 18:00"}}},
+                }
+            },
+        )
+
+    class StubGenerator(GeminiMissionGenerator):
+        def __init__(self) -> None:
+            self.model = "gemini-3.5-flash-lite"
+
+        def generate_for_places(self, targets: list[Any]) -> dict[str, list[str]]:
+            for item in targets:
+                gemini_requested_ids.append(item.tour_content_id)
+            return {
+                item.place.id: [
+                    f"{item.place.name} 현장 미션 1",
+                    f"{item.place.name} 현장 미션 2",
+                ]
+                for item in targets
+            }
+
+    tour_client = TourAPIClient(
+        api_key="dummy-key",
+        request_delay=0.0,
+        http_client=httpx.Client(transport=httpx.MockTransport(tour_handler)),
+    )
+    repo = SupabasePlacesRepository(
+        supabase_url="https://example.supabase.co",
+        api_key="service-role-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(supabase_handler)),
+    )
+
+    summary = run_pipeline(
+        area_codes=["1"],
+        sigungu_codes=["23"],
+        content_types=["12"],
+        limit_per_type=5,
+        dry_run=False,
+        skip_existing=True,
+        tour_client=tour_client,
+        mission_generator=StubGenerator(),
+        repository=repo,
+    )
+
+    # 이미 저장된 126508은 상세 API, Gemini, Upsert 모두 완전히 스킵됨
+    assert summary.skipped_existing_count == 1
+    assert summary.upserted_count == 1
+    assert summary.failed_count == 0
+    assert detail_requested_ids == ["detailCommon2:129854", "detailIntro2:129854"]
+    assert gemini_requested_ids == ["129854"]
+    assert len(upserted_payloads) == 1
+    assert [row["tour_content_id"] for row in upserted_payloads[0]] == ["129854"]
+
+    report = format_summary_report(summary)
+    assert "신규 Upsert 건수" in report
+    assert "기존 스킵 건수" in report
+    assert "필터링 제외 건수" in report
+    assert "실패 건수" in report
+
+
+def test_tour_api_429_and_network_error_exponential_backoff_max_3_retries(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret_key = "SECRET_TOUR_KEY_429_TEST"
+    attempts = {"count": 0}
+    sleeps: list[float] = []
+
+    def handler_429_then_ok(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] <= 3:
+            return httpx.Response(429, text="Too Many Requests")
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "header": {"resultCode": "0000", "resultMsg": "OK"},
+                    "body": {"items": {"item": [{"contentid": "777", "title": "테스트"}]}},
+                }
+            },
+        )
+
+    # 429 3회 실패 후 4회차(최대 3회 재시도)에서 성공 + 지수 백오프(1.0, 2.0, 4.0) 검증
+    with caplog.at_level(logging.WARNING, logger="travel_mission.tour_etl"):
+        with TourAPIClient(
+            api_key=secret_key,
+            request_delay=0.1,
+            max_retries=3,
+            http_client=httpx.Client(transport=httpx.MockTransport(handler_429_then_ok)),
+            sleep_fn=sleeps.append,
+        ) as client:
+            items = client.fetch_area_based_list(area_code="31", content_type_id="12")
+
+    assert len(items) == 1
+    assert attempts["count"] == 4
+    assert sleeps == [1.0, 2.0, 4.0, 0.1]
+    logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "serviceKey=***" in logs
+    assert secret_key not in logs
+
+    # 429가 4회 연속 발생하면 최대 3회 재시도 후 TourAPIError 발생
+    fail_attempts = {"count": 0}
+    fail_sleeps: list[float] = []
+
+    def handler_always_429(request: httpx.Request) -> httpx.Response:
+        fail_attempts["count"] += 1
+        return httpx.Response(429, text="rate limit exceeded")
+
+    with TourAPIClient(
+        api_key=secret_key,
+        request_delay=0.0,
+        max_retries=3,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler_always_429)),
+        sleep_fn=fail_sleeps.append,
+    ) as client:
+        with pytest.raises(TourAPIError, match="HTTP 429") as exc_info:
+            client.fetch_detail_common("777")
+
+    assert fail_attempts["count"] == 4
+    assert fail_sleeps == [1.0, 2.0, 4.0]
+    assert secret_key not in str(exc_info.value)
+
+    # 일시적 네트워크 타임아웃 2회 후 복구 검증
+    net_attempts = {"count": 0}
+    net_sleeps: list[float] = []
+
+    def handler_timeout_then_ok(request: httpx.Request) -> httpx.Response:
+        net_attempts["count"] += 1
+        if net_attempts["count"] <= 2:
+            raise httpx.ConnectTimeout("simulated timeout")
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "header": {"resultCode": "0000", "resultMsg": "OK"},
+                    "body": {"items": {"item": {"contentid": "777", "overview": "복구 성공"}}},
+                }
+            },
+        )
+
+    with TourAPIClient(
+        api_key=secret_key,
+        request_delay=0.0,
+        max_retries=3,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler_timeout_then_ok)),
+        sleep_fn=net_sleeps.append,
+    ) as client:
+        common = client.fetch_detail_common("777")
+
+    assert common["overview"] == "복구 성공"
+    assert net_attempts["count"] == 3
+    assert net_sleeps == [0.5, 1.0]
+
+
+def test_gemini_429_exhausts_max_3_retries_with_exponential_backoff() -> None:
+    summary = run_pipeline(dry_run=True, limit=1)
+    targets = summary.places
+    sleep_calls: list[float] = []
+    attempts = {"n": 0}
+
+    class Always429Models:
+        def generate_content(self, *, model: str, contents: Any, config: Any) -> Any:
+            attempts["n"] += 1
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded")
+
+    class FakeClient:
+        models = Always429Models()
+
+    generator = GeminiMissionGenerator(
+        api_key="test-key",
+        model="gemini-3.5-flash-lite",
+        batch_size=5,
+        delay_seconds=0.5,
+        max_retries=3,
+        genai_client=FakeClient(),
+        sleep_fn=sleep_calls.append,
+    )
+
+    with pytest.raises(RuntimeError, match="429 RESOURCE_EXHAUSTED"):
+        generator.generate_for_places(targets)
+
+    assert attempts["n"] == 4
+    assert sleep_calls == [2.0, 4.0, 8.0]
+
+
+def test_pipeline_pagination_limit_per_type_and_partial_failure_resilience() -> None:
+    """경기도(areaCode=31) 대량 수집 시 페이지네이션, 기존 스킵, 좌표 필터링, 단건 상세 실패 내결함성을 검증합니다."""
+    upserted_rows: list[dict[str, Any]] = []
+
+    def supabase_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=[{"tour_content_id": "310001"}])
+        if request.method == "POST":
+            body = json.loads(request.content.decode("utf-8"))
+            upserted_rows.extend(body)
+            return httpx.Response(201, json=body)
+        return httpx.Response(405)
+
+    # 페이지 1(20건 중 기존 1, 좌표오류 1, 상세실패 1, 정상 1 + 나머지 16건은 생략하고 2건 페이지를 시뮬레이션하기 위해
+    # pageNo=1에서 20건을 채워 다음 페이지로 넘어가게 구성)
+    page1_items: list[dict[str, Any]] = [
+        # 기존 적재 -> 스킵
+        {
+            "contentid": "310001",
+            "contenttypeid": "12",
+            "title": "수원 화성행궁",
+            "areacode": "31",
+            "sigungucode": "13",
+            "addr1": "경기도 수원시 팔달구 정조로 825",
+            "mapx": "127.013820",
+            "mapy": "37.282150",
+        },
+        # 좌표 누락 -> 필터링 제외
+        {
+            "contentid": "310002",
+            "contenttypeid": "12",
+            "title": "좌표없는 경기 스팟",
+            "areacode": "31",
+            "sigungucode": "23",
+            "addr1": "경기도 용인시 처인구",
+            "mapx": "",
+            "mapy": "",
+        },
+        # 상세 API 500 실패 -> 실패 건수 집계 후 계속 진행
+        {
+            "contentid": "310003",
+            "contenttypeid": "12",
+            "title": "상세실패 용인 스팟",
+            "areacode": "31",
+            "sigungucode": "23",
+            "addr1": "경기도 용인시 기흥구 민속촌로 90",
+            "mapx": "127.1170",
+            "mapy": "37.2586",
+        },
+        # 정상 신규 용인 장소
+        {
+            "contentid": "310004",
+            "contenttypeid": "12",
+            "title": "한국민속촌",
+            "areacode": "31",
+            "sigungucode": "23",
+            "addr1": "경기도 용인시 기흥구 민속촌로 90",
+            "mapx": "127.1172",
+            "mapy": "37.2588",
+        },
+    ]
+    # 나머지 16건은 이미 존재하는 ID("310001")로 채워 len(items) == 20 -> 페이지 2 요청 유도
+    while len(page1_items) < 20:
+        page1_items.append(dict(page1_items[0]))
+
+    page2_items: list[dict[str, Any]] = [
+        # 정상 신규 화성시 장소 (sigunguCode=31 -> gyeonggi-hwaseong)
+        {
+            "contentid": "310005",
+            "contenttypeid": "12",
+            "title": "제부도 해상케이블카",
+            "areacode": "31",
+            "sigungucode": "31",
+            "addr1": "경기도 화성시 서신면 전곡항로 1-10",
+            "mapx": "126.6485",
+            "mapy": "37.1852",
+        },
+        # limit_per_type=2이므로 수집 중단되어야 하는 3번째 신규 장소
+        {
+            "contentid": "310006",
+            "contenttypeid": "12",
+            "title": "초과 수집 방지 장소",
+            "areacode": "31",
+            "sigungucode": "12",
+            "addr1": "경기도 성남시 분당구",
+            "mapx": "127.1234",
+            "mapy": "37.3821",
+        },
+    ]
+
+    def tour_handler(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.rsplit("/", 1)[-1]
+        if op == "areaBasedList2":
+            page_no = int(request.url.params.get("pageNo", "1"))
+            items = page1_items if page_no == 1 else page2_items
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {"items": {"item": items}},
+                    }
+                },
+            )
+        cid = request.url.params["contentId"]
+        if cid == "310003":
+            return httpx.Response(500, text="Temporary Server Error")
+        if op == "detailCommon2":
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {"items": {"item": {"contentid": cid, "overview": f"{cid} 소개"}}},
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "header": {"resultCode": "0000", "resultMsg": "OK"},
+                    "body": {"items": {"item": {"contentid": cid, "usetime": "09:30 ~ 18:00"}}},
+                }
+            },
+        )
+
+    class StubGenerator(GeminiMissionGenerator):
+        def __init__(self) -> None:
+            self.model = "gemini-3.5-flash-lite"
+
+        def generate_for_places(self, targets: list[Any]) -> dict[str, list[str]]:
+            return {
+                item.place.id: [f"{item.place.name} 미션 A", f"{item.place.name} 미션 B"]
+                for item in targets
+            }
+
+    tour_client = TourAPIClient(
+        api_key="dummy-key",
+        request_delay=0.0,
+        max_retries=1,
+        http_client=httpx.Client(transport=httpx.MockTransport(tour_handler)),
+        sleep_fn=lambda _: None,
+    )
+    repo = SupabasePlacesRepository(
+        supabase_url="https://example.supabase.co",
+        api_key="service-role-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(supabase_handler)),
+        sleep_fn=lambda _: None,
+    )
+
+    summary = run_pipeline(
+        area_codes=["31"],
+        content_types=["12"],
+        limit_per_type=2,
+        dry_run=False,
+        skip_existing=True,
+        tour_client=tour_client,
+        mission_generator=StubGenerator(),
+        repository=repo,
+    )
+
+    assert summary.upserted_count == 2
+    assert summary.failed_count == 1
+    assert summary.filtered_invalid_coords == 1
+    assert summary.skipped_existing_count == 17
+    slugs = [row["region_slug"] for row in upserted_rows]
+    assert slugs == ["gyeonggi-yongin", "gyeonggi-hwaseong"]
+
+
+def test_supabase_fetch_existing_content_ids_paginates_large_tables() -> None:
+    offsets_seen: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        offset = int(request.url.params["offset"])
+        offsets_seen.append(offset)
+        if offset == 0:
+            return httpx.Response(200, json=[{"tour_content_id": "1"}, {"tour_content_id": "2"}])
+        if offset == 2:
+            return httpx.Response(200, json=[{"tour_content_id": "3"}])
+        return httpx.Response(200, json=[])
+
+    with SupabasePlacesRepository(
+        supabase_url="https://example.supabase.co",
+        api_key="service-role-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    ) as repo:
+        ids = repo.fetch_existing_content_ids(page_size=2)
+
+    assert ids == {"1", "2", "3"}
+    assert offsets_seen == [0, 2]
