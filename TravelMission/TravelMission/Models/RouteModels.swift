@@ -9,7 +9,7 @@ enum PlaceCategory: String, Codable, CaseIterable, Hashable, Sendable {
     case cafe
     case restaurant
 
-    var title: String {
+    nonisolated var title: String {
         switch self {
         case .attraction: "명소"
         case .cafe: "카페"
@@ -536,6 +536,80 @@ nonisolated struct RoutePlan: Identifiable, Codable, Hashable, Sendable {
             note: note,
             days: newDays
         )
+    }
+}
+
+nonisolated enum RouteStartTimePreset: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case nineAM = "09:00"
+    case tenAM = "10:00"
+    case elevenAM = "11:00"
+    case noon = "12:00"
+    case twoPM = "14:00"
+    case fourPM = "16:00"
+    case fivePM = "17:00"
+
+    var id: String { rawValue }
+
+    var chipTitle: String {
+        "\(rawValue) 출발"
+    }
+
+    var menuSubtitle: String {
+        switch self {
+        case .nineAM: "여유로운 이른 오전 출발"
+        case .tenAM: "표준 풀코스 (추천)"
+        case .elevenAM: "늦은 오전·브런치 흐름"
+        case .noon: "점심 식사부터 시작"
+        case .twoPM: "오후 관광·카페·저녁 코스"
+        case .fourPM: "늦은 오후·노을 산책 코스"
+        case .fivePM: "저녁 식사·야간 카페 코스"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .nineAM: "sunrise.fill"
+        case .tenAM: "sun.max.fill"
+        case .elevenAM: "sun.haze.fill"
+        case .noon: "fork.knife"
+        case .twoPM: "cup.and.saucer.fill"
+        case .fourPM: "sunset.fill"
+        case .fivePM: "moon.stars.fill"
+        }
+    }
+
+    static var defaultValue: String {
+        RouteStartTimePreset.tenAM.rawValue
+    }
+
+    /// HH:MM 문자열을 분 단위로 파싱 (유효하지 않으면 10:00 = 600분 반환)
+    static func parseMinutes(_ raw: String) -> Int {
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
+        guard parts.count == 2,
+              let hour = Int(parts[0]),
+              let minute = Int(parts[1]),
+              (0...23).contains(hour),
+              (0...59).contains(minute) else {
+            return 10 * 60
+        }
+        return hour * 60 + minute
+    }
+
+    /// 백엔드 허용 범위(08:00~18:00)에 속하는 유효한 출발 시각 문자열인지 확인
+    static func isValidStartTime(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: ":")
+        guard parts.count == 2,
+              parts[0].count == 2,
+              parts[1].count == 2,
+              let hour = Int(parts[0]),
+              let minute = Int(parts[1]),
+              (0...23).contains(hour),
+              (0...59).contains(minute) else {
+            return false
+        }
+        let total = hour * 60 + minute
+        return (8 * 60...18 * 60).contains(total)
     }
 }
 

@@ -463,7 +463,7 @@ private struct DestinationManualSearchView: View {
                     .accessibilityHidden(true)
 
                 TextField(
-                    "목적지 입력 (예: 성수, 서촌, 강남, 용산, 연남)",
+                    "목적지 입력 (예: 성수, 강남, 용인, 수원, 가평)",
                     text: $query
                 )
                 .font(.body)
@@ -655,6 +655,7 @@ private struct MatchedDestinationResultCard: View {
                                 .font(.headline.weight(.bold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.82)
 
                             Text("스팟 \(candidate.estimatedSpotCount)곳")
                                 .font(.caption2.weight(.semibold))
@@ -664,6 +665,7 @@ private struct MatchedDestinationResultCard: View {
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2.5)
                                 .background(adaptiveTint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: Capsule())
+                                .fixedSize(horizontal: true, vertical: false)
                         }
 
                         Text(candidate.region.districtSummary)
@@ -784,7 +786,7 @@ private struct RandomDestinationCardDeckView: View {
                     Label("추천 여행지 카드를 불러오지 못했어요", systemImage: "sparkles.rectangle.stack")
                         .font(.headline.weight(.bold))
                 } description: {
-                    Text("서울 인기 여행지 카드를 다시 뽑아보세요.")
+                    Text("인기 여행지 카드를 다시 뽑아보세요.")
                         .font(.footnote)
                 } actions: {
                     Button(action: onShuffle) {
@@ -977,13 +979,14 @@ struct DestinationCardFrontFace: View {
                     Text(candidate.region.city)
                         .font(.caption.weight(.bold))
                         .foregroundStyle(palette.accentGlow)
+                        .lineLimit(1)
 
                     Text(candidate.region.name)
                         .font(.title.weight(.bold))
                         .fontDesign(.serif)
                         .foregroundStyle(.white)
                         .lineLimit(2)
-                        .minimumScaleFactor(0.82)
+                        .minimumScaleFactor(0.76)
 
                     Text(candidate.tagline)
                         .font(.subheadline)
@@ -1082,6 +1085,7 @@ struct DestinationCardBackFace: View {
                                 .fontDesign(.serif)
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                         }
 
                         Spacer(minLength: 32)

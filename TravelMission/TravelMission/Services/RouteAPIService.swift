@@ -1,9 +1,9 @@
 import Foundation
 
 protocol RoutePlanning: Sendable {
-    func recommendRoute(for configuration: TravelSetupConfiguration) async throws -> RoutePlan
     func recommendRoute(
         for configuration: TravelSetupConfiguration,
+        startTime: String,
         excludePlaceIDs: [String]
     ) async throws -> RoutePlan
     func swapPlace(
@@ -16,7 +16,33 @@ protocol RoutePlanning: Sendable {
 
 extension RoutePlanning {
     func recommendRoute(for configuration: TravelSetupConfiguration) async throws -> RoutePlan {
-        try await recommendRoute(for: configuration, excludePlaceIDs: [])
+        try await recommendRoute(
+            for: configuration,
+            startTime: RouteStartTimePreset.defaultValue,
+            excludePlaceIDs: []
+        )
+    }
+
+    func recommendRoute(
+        for configuration: TravelSetupConfiguration,
+        excludePlaceIDs: [String]
+    ) async throws -> RoutePlan {
+        try await recommendRoute(
+            for: configuration,
+            startTime: RouteStartTimePreset.defaultValue,
+            excludePlaceIDs: excludePlaceIDs
+        )
+    }
+
+    func recommendRoute(
+        for configuration: TravelSetupConfiguration,
+        startTime: String
+    ) async throws -> RoutePlan {
+        try await recommendRoute(
+            for: configuration,
+            startTime: startTime,
+            excludePlaceIDs: []
+        )
     }
 }
 
@@ -75,20 +101,25 @@ struct RouteAPIService: RoutePlanning {
 
     func recommendRoute(
         for configuration: TravelSetupConfiguration,
+        startTime: String = RouteStartTimePreset.defaultValue,
         excludePlaceIDs: [String] = []
     ) async throws -> RoutePlan {
         guard let url = URL(string: "\(baseURLString)/api/routes/recommend") else {
             throw RouteAPIError.invalidURL
         }
 
+        let resolvedStartTime = RouteStartTimePreset.isValidStartTime(startTime)
+            ? startTime.trimmingCharacters(in: .whitespacesAndNewlines)
+            : RouteStartTimePreset.defaultValue
+
         let variationSeed = await VariationSeedGenerator.shared.nextSeed()
-        let payload = RecommendPayload(
+        let payload = RouteRecommendRequestPayload(
             regionSlug: configuration.region.slug,
             transport: configuration.transport.rawValue,
             duration: configuration.duration.rawValue,
             partySize: configuration.partySize.rawValue,
             relationship: configuration.relationship.rawValue,
-            startTime: "10:00",
+            startTime: resolvedStartTime,
             variationSeed: variationSeed,
             excludePlaceIds: excludePlaceIDs
         )
@@ -101,6 +132,7 @@ struct RouteAPIService: RoutePlanning {
 
         do {
             let (data, response) = try await session.data(for: request)
+            try Task.checkCancellation()
             guard let http = response as? HTTPURLResponse else {
                 throw RouteAPIError.invalidResponse(statusCode: -1)
             }
@@ -108,8 +140,17 @@ struct RouteAPIService: RoutePlanning {
                 throw RouteAPIError.invalidResponse(statusCode: http.statusCode)
             }
             return try JSONDecoder().decode(RoutePlan.self, from: data)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
         } catch {
-            return LocalRouteFallbackPlanner.recommend(for: configuration, variationSeed: variationSeed)
+            try Task.checkCancellation()
+            return LocalRouteFallbackPlanner.recommend(
+                for: configuration,
+                startTime: resolvedStartTime,
+                variationSeed: variationSeed
+            )
         }
     }
 
@@ -162,15 +203,35 @@ struct RouteAPIService: RoutePlanning {
     }
 }
 
-private nonisolated struct RecommendPayload: Encodable, Sendable {
+nonisolated struct RouteRecommendRequestPayload: Encodable, Equatable, Sendable {
     let regionSlug: String
     let transport: String
     let duration: String
     let partySize: String
     let relationship: String
     let startTime: String
-    let variationSeed: Int
+    let variationSeed: Int?
     let excludePlaceIds: [String]
+
+    init(
+        regionSlug: String,
+        transport: String,
+        duration: String,
+        partySize: String,
+        relationship: String,
+        startTime: String = RouteStartTimePreset.defaultValue,
+        variationSeed: Int? = nil,
+        excludePlaceIds: [String] = []
+    ) {
+        self.regionSlug = regionSlug
+        self.transport = transport
+        self.duration = duration
+        self.partySize = partySize
+        self.relationship = relationship
+        self.startTime = startTime
+        self.variationSeed = variationSeed
+        self.excludePlaceIds = excludePlaceIds
+    }
 
     enum CodingKeys: String, CodingKey {
         case regionSlug = "region_slug"
@@ -215,10 +276,15 @@ private nonisolated struct SwapPayload: Encodable, Sendable {
 struct PreviewRouteAPIService: RoutePlanning {
     func recommendRoute(
         for configuration: TravelSetupConfiguration,
+        startTime: String = RouteStartTimePreset.defaultValue,
         excludePlaceIDs: [String] = []
     ) async throws -> RoutePlan {
         let variationSeed = await VariationSeedGenerator.shared.nextSeed()
-        return LocalRouteFallbackPlanner.recommend(for: configuration, variationSeed: variationSeed)
+        return LocalRouteFallbackPlanner.recommend(
+            for: configuration,
+            startTime: startTime,
+            variationSeed: variationSeed
+        )
     }
 
     func swapPlace(
@@ -257,7 +323,8 @@ enum LocalRouteFallbackPlanner {
         transport: TransportMode = .publicTransit,
         duration: TripDuration = .twoNightsThreeDays,
         partySize: PartySize = .duo,
-        relationship: CompanionRelationship = .coupleDate
+        relationship: CompanionRelationship = .coupleDate,
+        startTime: String = RouteStartTimePreset.defaultValue
     ) -> RoutePlan {
         let config = TravelSetupConfiguration(
             transport: transport,
@@ -267,33 +334,41 @@ enum LocalRouteFallbackPlanner {
             regionSelectionMode: .manual,
             region: PilotRegion.fallbackSeedRegions[0]
         )
-        return recommend(for: config)
+        return recommend(for: config, startTime: startTime)
     }
 
     static func recommend(
         for config: TravelSetupConfiguration,
+        startTime: String = RouteStartTimePreset.defaultValue,
         variationSeed: Int? = nil
     ) -> RoutePlan {
         let dayCount = config.duration.daysCount
         let startIdx = regionOrder.firstIndex(of: config.region.slug) ?? 0
         let rotated = Array(regionOrder[startIdx...]) + Array(regionOrder[..<startIdx])
+        let day1StartMinutes = RouteStartTimePreset.parseMinutes(startTime)
 
         var days: [DayRoute] = []
         for idx in 0..<dayCount {
             let slug = rotated[idx % rotated.count]
             let daySeed = variationSeed.map { $0 + idx * 13 }
+            let dayStartMinutes = idx == 0 ? day1StartMinutes : (10 * 60)
             let orderedPlaces = selectOrderedPlaces(
                 regionSlug: slug,
                 transport: config.transport,
                 relationship: config.relationship.rawValue,
+                startMinutes: dayStartMinutes,
                 variationSeed: daySeed
             )
             days.append(
                 buildDayRoute(
                     dayNumber: idx + 1,
                     regionSlug: slug,
+                    overrideRegionName: (idx == 0 && regionOrder.firstIndex(of: config.region.slug) == nil)
+                        ? config.region.name
+                        : nil,
                     orderedPlaces: orderedPlaces,
                     transport: config.transport,
+                    startMinutes: dayStartMinutes,
                     solverStatus: "LOCAL_SEED_FALLBACK"
                 )
             )
@@ -404,11 +479,16 @@ enum LocalRouteFallbackPlanner {
         var updated = currentPlaces
         updated[targetIndex] = replacement
 
+        let dayStartMinutes = RouteStartTimePreset.parseMinutes(
+            day.stops.first?.arrivalTime ?? RouteStartTimePreset.defaultValue
+        )
         let updatedDay = buildDayRoute(
             dayNumber: day.dayNumber,
             regionSlug: day.regionSlug,
+            overrideRegionName: day.regionName,
             orderedPlaces: updated,
             transport: transport,
+            startMinutes: dayStartMinutes,
             solverStatus: "LOCAL_SWAPPED"
         )
 
@@ -441,35 +521,55 @@ enum LocalRouteFallbackPlanner {
         regionSlug: String,
         transport: TransportMode,
         relationship: String,
+        startMinutes: Int = 10 * 60,
         variationSeed: Int? = nil
     ) -> [RoutePlace] {
         let rawPool = RoutePlace.seoulSeedPlacesByRegion[regionSlug]
             ?? RoutePlace.seoulSeedPlacesByRegion["seochon-buamdong"]!
         let pool = filterByTransport(rawPool, transport: transport)
 
-        func score(_ p: RoutePlace) -> Double { p.tags.contains(relationship) ? 3.0 : 0.0 }
+        #if DEBUG
+        if startMinutes >= 14 * 60 {
+            return selectDebugLateStartPlaces(
+                pool: pool,
+                transport: transport,
+                relationship: relationship,
+                startMinutes: startMinutes,
+                variationSeed: variationSeed
+            )
+        }
+        #endif
+
+        func score(_ p: RoutePlace) -> Double {
+            let relScore = p.tags.contains(relationship) ? 3.0 : 0.0
+            let openMin = parseHours(p.operatingHours).open
+            let openBonus = openMin <= startMinutes ? 2.5 : -2.5
+            return relScore + openBonus
+        }
 
         let attractions = pool.filter { $0.category == .attraction }.sorted { score($0) > score($1) }
         let lunchRests = pool.filter { $0.category == .restaurant && ($0.mealSlot == "lunch" || $0.mealSlot == "both") }
 
-        var validAnchors: [(RoutePlace, RoutePlace)] = []
+        var validAnchors: [(Double, RoutePlace, RoutePlace)] = []
         for a in attractions {
             for r in lunchRests where isValidFirstPair(a, r) {
-                validAnchors.append((a, r))
+                validAnchors.append((score(a) + (r.mealSlot == "lunch" ? 1.0 : 0.0), a, r))
             }
         }
         if validAnchors.isEmpty {
             for a in pool {
                 for b in pool where isValidFirstPair(a, b) {
-                    validAnchors.append((a, b))
+                    validAnchors.append((score(a), a, b))
                 }
             }
         }
+        validAnchors.sort { $0.0 > $1.0 }
 
         let anchor: (RoutePlace, RoutePlace)?
         if !validAnchors.isEmpty {
-            let anchorIdx = variationSeed.map { abs($0) % validAnchors.count } ?? 0
-            anchor = validAnchors[anchorIdx]
+            let topCount = min(validAnchors.count, 3)
+            let anchorIdx = variationSeed.map { abs($0) % topCount } ?? 0
+            anchor = (validAnchors[anchorIdx].1, validAnchors[anchorIdx].2)
         } else {
             anchor = nil
         }
@@ -513,11 +613,89 @@ enum LocalRouteFallbackPlanner {
         return ordered
     }
 
+    #if DEBUG
+    /// DEBUG 시뮬레이터 오프라인 테스트용: 14:00 이후(점심 생략 오후·저녁) 및 17:00 이후(저녁·야간·카페) 코스 동적 구성
+    private static func selectDebugLateStartPlaces(
+        pool: [RoutePlace],
+        transport: TransportMode,
+        relationship: String,
+        startMinutes: Int,
+        variationSeed: Int?
+    ) -> [RoutePlace] {
+        let isEvening = startMinutes >= 17 * 60
+        let targetLimit = isEvening ? 3 : 4
+
+        let openPool = pool.filter { place in
+            let (_, closeMin) = parseHours(place.operatingHours)
+            return closeMin >= startMinutes + place.stayMinutes
+        }
+        let usable = openPool.count >= 2 ? openPool : pool
+
+        func score(_ p: RoutePlace) -> Double {
+            (p.tags.contains(relationship) ? 3.0 : 0.0)
+        }
+
+        let attractions = usable.filter { $0.category == .attraction }.sorted { score($0) > score($1) }
+        let cafes = usable.filter { $0.category == .cafe }.sorted { score($0) > score($1) }
+        let dinners = usable.filter {
+            $0.category == .restaurant && ($0.mealSlot == "dinner" || $0.mealSlot == "both")
+        }.sorted { score($0) > score($1) }
+
+        var ordered: [RoutePlace] = []
+        var usedIDs: Set<String> = []
+
+        func appendIfValid(_ candidates: [RoutePlace], stepOffset: Int = 0) {
+            let filtered = candidates.filter { cand in
+                guard !usedIDs.contains(cand.id) else { return false }
+                if let prev = ordered.last, transport == .walking && !isWalkableLeg(prev, cand) {
+                    return false
+                }
+                return true
+            }
+            guard !filtered.isEmpty else { return }
+            let window = min(filtered.count, 2)
+            let pickIdx = variationSeed.map { abs($0 + stepOffset) % window } ?? 0
+            let chosen = filtered[pickIdx]
+            ordered.append(chosen)
+            usedIDs.insert(chosen.id)
+        }
+
+        if isEvening {
+            // 17:00 이후: 저녁 식사 → 카페 → 야간 개방 산책/명소 (가벼운 3곳 코스)
+            appendIfValid(dinners, stepOffset: 0)
+            appendIfValid(cafes, stepOffset: 1)
+            let lateAttractions = attractions.filter {
+                parseHours($0.operatingHours).close >= startMinutes + 150
+            }
+            appendIfValid(lateAttractions.isEmpty ? attractions : lateAttractions, stepOffset: 2)
+        } else {
+            // 14:00~16:59: 점심 생략 -> 오후 명소 → 카페 → 오후 명소 → 저녁 식사 (4곳 흐름)
+            appendIfValid(attractions, stepOffset: 0)
+            appendIfValid(cafes, stepOffset: 1)
+            if ordered.count < targetLimit - 1 {
+                appendIfValid(attractions, stepOffset: 2)
+            }
+            appendIfValid(dinners, stepOffset: 3)
+        }
+
+        if ordered.count < 2 {
+            for place in usable where !usedIDs.contains(place.id) {
+                ordered.append(place)
+                usedIDs.insert(place.id)
+                if ordered.count >= min(3, usable.count) { break }
+            }
+        }
+        return Array(ordered.prefix(targetLimit))
+    }
+    #endif
+
     private static func buildDayRoute(
         dayNumber: Int,
         regionSlug: String,
+        overrideRegionName: String? = nil,
         orderedPlaces: [RoutePlace],
         transport: TransportMode,
+        startMinutes: Int = 10 * 60,
         solverStatus: String
     ) -> DayRoute {
         var stops: [RouteStopItem] = []
@@ -526,7 +704,9 @@ enum LocalRouteFallbackPlanner {
         var totalTravel = 0
         var totalStay = 0
         var transitHops = 0
-        var clockMinutes = 10 * 60
+        var clockMinutes = startMinutes
+        let isAfternoonOrLater = startMinutes >= 14 * 60
+        let isEvening = startMinutes >= 17 * 60
 
         for (idx, place) in orderedPlaces.enumerated() {
             var dist = 0.0
@@ -542,10 +722,23 @@ enum LocalRouteFallbackPlanner {
                 clockMinutes += travel
             }
 
-            if place.category == .restaurant && idx <= orderedPlaces.count / 2 {
-                clockMinutes = max(clockMinutes, 11 * 60 + 45)
-            } else if place.category == .restaurant && idx > orderedPlaces.count / 2 {
-                clockMinutes = max(clockMinutes, 17 * 60 + 30)
+            if place.category == .restaurant {
+                if isAfternoonOrLater {
+                    clockMinutes = max(clockMinutes, isEvening ? startMinutes : (17 * 60 + 15))
+                } else if idx <= orderedPlaces.count / 2 {
+                    clockMinutes = max(clockMinutes, 11 * 60 + 45)
+                } else {
+                    clockMinutes = max(clockMinutes, 17 * 60 + 30)
+                }
+            }
+
+            // 영업시간 시작 및 브레이크 타임 보정
+            let (openMin, _) = parseHours(place.operatingHours)
+            clockMinutes = max(clockMinutes, openMin)
+            if let brk = parseBreakWindow(place.breakTime) {
+                if clockMinutes < brk.end && (clockMinutes + place.stayMinutes) > brk.start {
+                    clockMinutes = brk.end
+                }
             }
 
             let arrival = formatClock(clockMinutes)
@@ -554,11 +747,11 @@ enum LocalRouteFallbackPlanner {
             let slotLabel: String
             switch place.category {
             case .restaurant:
-                slotLabel = clockMinutes < 15 * 60 ? "점심 식사" : "저녁 식사"
+                slotLabel = (!isAfternoonOrLater && clockMinutes < 15 * 60) ? "점심 식사" : "저녁 식사"
             case .cafe:
                 slotLabel = "카페 휴식"
             case .attraction:
-                slotLabel = clockMinutes < 12 * 60 ? "오전 산책" : (clockMinutes < 16 * 60 ? "오후 탐방" : "노을 산책")
+                slotLabel = clockMinutes < 12 * 60 ? "오전 산책" : (clockMinutes < 16 * 60 ? "오후 탐방" : "노을·저녁 산책")
             }
 
             stops.append(
@@ -581,7 +774,7 @@ enum LocalRouteFallbackPlanner {
             clockMinutes += place.stayMinutes
         }
 
-        let regionName = regionNames[regionSlug] ?? "서촌·부암동"
+        let regionName = overrideRegionName ?? regionNames[regionSlug] ?? "서촌·부암동"
         return DayRoute(
             dayNumber: dayNumber,
             dayTitle: "\(dayNumber)일차 · \(regionName)",
@@ -595,6 +788,25 @@ enum LocalRouteFallbackPlanner {
             stops: stops,
             routePolyline: polyline
         )
+    }
+
+    private static func parseHours(_ raw: String?) -> (open: Int, close: Int) {
+        guard let raw, raw.contains("-") else { return (0, 24 * 60) }
+        let parts = raw.split(separator: "-", maxSplits: 1)
+        guard parts.count == 2 else { return (0, 24 * 60) }
+        let open = RouteStartTimePreset.parseMinutes(String(parts[0]))
+        let closeRaw = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let close = closeRaw == "24:00" ? 24 * 60 : RouteStartTimePreset.parseMinutes(closeRaw)
+        return (open, close <= open ? 24 * 60 : close)
+    }
+
+    private static func parseBreakWindow(_ raw: String?) -> (start: Int, end: Int)? {
+        guard let raw, raw.contains("-") else { return nil }
+        let parts = raw.split(separator: "-", maxSplits: 1)
+        guard parts.count == 2 else { return nil }
+        let start = RouteStartTimePreset.parseMinutes(String(parts[0]))
+        let end = RouteStartTimePreset.parseMinutes(String(parts[1]))
+        return end > start ? (start, end) : nil
     }
 
     private static func segmentInfo(

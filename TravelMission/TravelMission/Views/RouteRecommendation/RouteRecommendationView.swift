@@ -99,12 +99,14 @@ struct RouteRecommendationView: View {
                 .animation(swapSpring, value: viewModel.lastSwapNotice)
                 .animation(swapSpring, value: viewModel.swapFeedbackMessage)
 
-                // 드래그 시트 (헤더 + 일차 전환 칩 + 타임라인 리스트)
+                // 드래그 시트 (헤더 + 일차 전환 칩 + 출발 시간 선택 + 타임라인 리스트)
                 DraggableRouteSheet(
                     route: viewModel.route,
                     currentDay: currentDay,
                     selectedDayIndex: viewModel.selectedDayIndex,
                     selectedPlaceID: viewModel.selectedPlaceID,
+                    selectedStartTime: viewModel.selectedStartTime,
+                    isUpdatingStartTime: viewModel.isUpdatingStartTime,
                     swappingStopIndex: viewModel.swappingStopIndex,
                     isRerollingRoute: viewModel.isRerollingRoute,
                     courseBadge: viewModel.courseBadge,
@@ -114,6 +116,9 @@ struct RouteRecommendationView: View {
                         withAnimation(selectionSpring) {
                             viewModel.selectDay(at: dayIndex)
                         }
+                    },
+                    onSelectStartTime: { newStartTime in
+                        viewModel.selectStartTime(newStartTime)
                     },
                     onSelectStop: { stop in
                         withAnimation(selectionSpring) {
@@ -152,7 +157,10 @@ struct RouteRecommendationView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             RouteStartTripBottomBar(
                 isCreatingRoom: viewModel.isCreatingRoom,
-                isDisabled: viewModel.isCreatingRoom || viewModel.swappingStopIndex != nil || viewModel.isRerollingRoute,
+                isDisabled: viewModel.isCreatingRoom
+                    || viewModel.swappingStopIndex != nil
+                    || viewModel.isRerollingRoute
+                    || viewModel.isUpdatingStartTime,
                 onStartTrip: {
                     HapticsManager.shared.playSelectionTick()
                     Task {
@@ -166,7 +174,17 @@ struct RouteRecommendationView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                ShareLink(
+                    item: viewModel.shareText,
+                    subject: Text(viewModel.shareSubject),
+                    preview: SharePreview(viewModel.shareSubject)
+                ) {
+                    Label("코스 공유", systemImage: "square.and.arrow.up")
+                }
+                .disabled(viewModel.currentDay.stops.isEmpty || viewModel.isRerollingRoute || viewModel.isUpdatingStartTime)
+                .accessibilityLabel("확정 전 추천 코스 텍스트 공유하기")
+
                 Button {
                     Task {
                         await viewModel.rerollRoute()
@@ -179,9 +197,12 @@ struct RouteRecommendationView: View {
                         Label("새 코스", systemImage: "shuffle")
                     }
                 }
-                .disabled(viewModel.isRerollingRoute || viewModel.swappingStopIndex != nil)
+                .disabled(viewModel.isRerollingRoute || viewModel.swappingStopIndex != nil || viewModel.isUpdatingStartTime)
                 .accessibilityLabel("같은 권역에서 새로운 코스 다시 추천받기")
             }
+        }
+        .onDisappear {
+            viewModel.cancelPendingTasks()
         }
         .sheet(item: $detailTarget) { target in
             PlaceDetailSheet(

@@ -81,7 +81,7 @@ enum TransportMode: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var id: String { rawValue }
 
-    var title: String {
+    nonisolated var title: String {
         switch self {
         case .car: "자동차"
         case .publicTransit: "대중교통"
@@ -116,7 +116,7 @@ enum TripDuration: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var id: String { rawValue }
 
-    var title: String {
+    nonisolated var title: String {
         switch self {
         case .dayTrip: "당일치기"
         case .oneNightTwoDays: "1박 2일"
@@ -163,7 +163,7 @@ enum PartySize: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var id: String { rawValue }
 
-    var title: String {
+    nonisolated var title: String {
         switch self {
         case .solo: "1인"
         case .duo: "2인"
@@ -307,6 +307,33 @@ nonisolated struct PilotRegion: Identifiable, Codable, Hashable, Sendable {
     let tags: [String]
     let center: RegionCoordinates
     let isPilot: Bool
+    let heroImageURL: String?
+
+    init(
+        id: Int,
+        slug: String,
+        name: String,
+        nameEn: String,
+        city: String,
+        districts: [String],
+        summary: String,
+        tags: [String],
+        center: RegionCoordinates,
+        isPilot: Bool,
+        heroImageURL: String? = nil
+    ) {
+        self.id = id
+        self.slug = slug
+        self.name = name
+        self.nameEn = nameEn
+        self.city = city
+        self.districts = districts
+        self.summary = summary
+        self.tags = tags
+        self.center = center
+        self.isPilot = isPilot
+        self.heroImageURL = heroImageURL
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -319,6 +346,7 @@ nonisolated struct PilotRegion: Identifiable, Codable, Hashable, Sendable {
         case tags
         case center
         case isPilot = "is_pilot"
+        case heroImageURL = "hero_image_url"
     }
 
     var districtSummary: String {
@@ -327,11 +355,11 @@ nonisolated struct PilotRegion: Identifiable, Codable, Hashable, Sendable {
 
     var iconName: String {
         switch slug {
-        case "seochon-buamdong": "building.columns.fill"
-        case "seongsu-seoulforest": "tree.fill"
-        case "yeonnam-mangwon": "leaf.fill"
-        case "jamsil-songridangil": "water.waves"
-        case "ikseon-euljiro": "moon.stars.fill"
+        case "seochon-buamdong", "gyeonggi-suwon": "building.columns.fill"
+        case "seongsu-seoulforest", "gyeonggi-gapyeong", "gyeonggi-yangpyeong", "seoul-yongsan": "tree.fill"
+        case "yeonnam-mangwon", "gyeonggi-paju": "leaf.fill"
+        case "jamsil-songridangil", "gyeonggi-goyang", "seoul-gangnam": "water.waves"
+        case "ikseon-euljiro", "gyeonggi-yongin": "moon.stars.fill"
         default: "mappin.and.ellipse"
         }
     }
@@ -460,10 +488,13 @@ nonisolated struct DestinationCardCandidate: Identifiable, Codable, Hashable, Se
         if let heroImageURL, !heroImageURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return heroImageURL
         }
+        if let regionHero = region.heroImageURL, !regionHero.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return regionHero
+        }
         return Self.defaultHeroImageURL(for: region.slug)
     }
 
-    /// 서울 5개 핵심 파일럿 권역의 한국관광공사 TourAPI 4.0 검증 실제 대표 사진 URL 매핑
+    /// 서울 5개 핵심 파일럿 + 서울·경기 활성 권역의 한국관광공사 TourAPI 4.0 검증 실제 대표 사진 URL 매핑
     static func defaultHeroImageURL(for slug: String) -> String? {
         switch slug {
         case "seochon-buamdong":
@@ -476,6 +507,22 @@ nonisolated struct DestinationCardCandidate: Identifiable, Codable, Hashable, Se
             "https://tong.visitkorea.or.kr/cms/resource_photo/10/2907610_image2_1.jpg"
         case "ikseon-euljiro":
             "https://tong.visitkorea.or.kr/cms/resource/54/3497254_image2_1.jpg"
+        case "seoul-gangnam":
+            "https://tong.visitkorea.or.kr/cms/resource/50/3080850_image2_1.JPG"
+        case "seoul-yongsan":
+            "https://tong.visitkorea.or.kr/cms/resource/52/3505552_image2_1.jpg"
+        case "gyeonggi-yongin":
+            "https://tong.visitkorea.or.kr/cms/resource/17/3559617_image2_1.jpg"
+        case "gyeonggi-goyang":
+            "https://tong.visitkorea.or.kr/cms/resource/44/3501444_image2_1.jpg"
+        case "gyeonggi-gapyeong":
+            "https://tong.visitkorea.or.kr/cms/resource/88/1939888_image2_1.jpg"
+        case "gyeonggi-suwon":
+            "https://tong.visitkorea.or.kr/cms/resource/72/3564572_image2_1.jpg"
+        case "gyeonggi-yangpyeong":
+            "https://tong.visitkorea.or.kr/cms/resource/78/2743278_image2_1.JPG"
+        case "gyeonggi-paju":
+            "https://tong.visitkorea.or.kr/cms/resource/89/3514189_image2_1.jpg"
         default:
             nil
         }
@@ -563,6 +610,18 @@ nonisolated struct DestinationCardCandidate: Identifiable, Codable, Hashable, Se
         case "ikseon-euljiro":
             theme = "retroAmber"
             tagline = "레트로 한옥 골목과 힙지로 노포의 반전 매력"
+        case "seoul-gangnam", "gyeonggi-goyang":
+            theme = "lakeSapphire"
+            tagline = region.summary
+        case "seoul-yongsan", "gyeonggi-gapyeong", "gyeonggi-yangpyeong", "gyeonggi-paju":
+            theme = "forestEmerald"
+            tagline = region.summary
+        case "gyeonggi-yongin":
+            theme = "retroAmber"
+            tagline = region.summary
+        case "gyeonggi-suwon":
+            theme = "hanokIndigo"
+            tagline = region.summary
         default:
             theme = "hanokIndigo"
             tagline = region.summary
@@ -592,7 +651,7 @@ nonisolated struct DestinationCardCandidate: Identifiable, Codable, Hashable, Se
             region: region,
             tagline: tagline,
             recommendationReason: "\(region.name)의 매력 스팟을 \(relationship.title) 일정에 맞춰 구성했어요",
-            heroImageURL: defaultHeroImageURL(for: region.slug),
+            heroImageURL: region.heroImageURL ?? defaultHeroImageURL(for: region.slug),
             accentTheme: theme,
             estimatedSpotCount: spotsCount,
             estimatedMissionCount: spotsCount,

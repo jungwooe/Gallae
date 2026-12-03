@@ -15,6 +15,8 @@ final class RouteRecommendationViewModel {
     private(set) var route: RoutePlan
     var selectedDayIndex: Int = 0
     var selectedPlaceID: String?
+    private(set) var selectedStartTime: String
+    private(set) var isUpdatingStartTime: Bool = false
     private(set) var swappingStopIndex: Int?
     private(set) var isRerollingRoute: Bool = false
     private(set) var lastSwapNotice: SwapToastNotice?
@@ -30,11 +32,14 @@ final class RouteRecommendationViewModel {
     let roomService: any RoomServicing
     private let activeRoomStore: ActiveRoomStore
     private let haptics = HapticsManager.shared
+    private var startTimeRecalcTask: Task<Void, Never>?
+    private var startTimeRequestGeneration: Int = 0
     private var dismissToastTask: Task<Void, Never>?
     private var dismissFeedbackTask: Task<Void, Never>?
 
     init(
         initialRoute: RoutePlan,
+        initialStartTime: String? = nil,
         routeService: any RoutePlanning = RouteAPIService(),
         roomService: any RoomServicing = CompanionRoomService.shared,
         activeRoomStore: ActiveRoomStore = .shared
@@ -42,6 +47,12 @@ final class RouteRecommendationViewModel {
         self.route = initialRoute
         self.selectedDayIndex = 0
         self.selectedPlaceID = initialRoute.days.first?.stops.first?.place.id
+        let detectedStart = initialStartTime ?? initialRoute.days.first?.stops.first?.arrivalTime
+        if let detectedStart, RouteStartTimePreset.isValidStartTime(detectedStart) {
+            self.selectedStartTime = detectedStart
+        } else {
+            self.selectedStartTime = RouteStartTimePreset.defaultValue
+        }
         self.routeService = routeService
         self.roomService = roomService
         self.activeRoomStore = activeRoomStore
@@ -62,6 +73,14 @@ final class RouteRecommendationViewModel {
         currentDay.courseBadge
     }
 
+    var shareText: String {
+        RouteShareFormatter.format(route: route, startTime: selectedStartTime)
+    }
+
+    var shareSubject: String {
+        RouteShareFormatter.shareSubject(for: route)
+    }
+
     func selectDay(at index: Int) {
         guard route.days.indices.contains(index), index != selectedDayIndex else { return }
         selectedDayIndex = index
@@ -80,44 +99,79 @@ final class RouteRecommendationViewModel {
         cameraFitTrigger += 1
     }
 
+    func selectStartTime(_ newStartTime: String) {
+        let normalized = newStartTime.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard RouteStartTimePreset.isValidStartTime(normalized), normalized != selectedStartTime else {
+            return
+        }
+
+        selectedStartTime = normalized
+        haptics.playSelectionTick()
+
+        // 연속 변경 시 이전 비동기 추천 Task 즉시 취소 -> 최신 선택 결과만 반영
+        startTimeRecalcTask?.cancel()
+        startTimeRequestGeneration += 1
+        let generation = startTimeRequestGeneration
+        isUpdatingStartTime = true
+
+        let configuration = makeCurrentConfiguration()
+        startTimeRecalcTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let refreshed = try await self.routeService.recommendRoute(
+                    for: configuration,
+                    startTime: normalized
+                )
+                guard !Task.isCancelled, generation == self.startTimeRequestGeneration else { return }
+
+                self.route = refreshed
+                self.selectedDayIndex = min(self.selectedDayIndex, max(0, refreshed.days.count - 1))
+                self.selectedPlaceID = self.currentDay.stops.first?.place.id
+                self.excludedPlaceIDsByDay = [:]
+                self.lastSwapNotice = nil
+                self.cameraFitTrigger += 1
+                self.isUpdatingStartTime = false
+                self.haptics.playSuccessConfirm()
+            } catch is CancellationError {
+                if generation == self.startTimeRequestGeneration {
+                    self.isUpdatingStartTime = false
+                }
+            } catch {
+                guard !Task.isCancelled, generation == self.startTimeRequestGeneration else { return }
+                self.isUpdatingStartTime = false
+                self.haptics.playErrorShake()
+                self.showFeedbackMessage("출발 시간 변경을 반영하지 못했어요. 잠시 후 다시 시도해 주세요.")
+            }
+        }
+    }
+
+    /// 테스트에서 현재 진행 중인 출발 시간 재계산 작업 완료를 대기할 때 사용
+    func waitForPendingStartTimeUpdate() async {
+        await startTimeRecalcTask?.value
+    }
+
+    func cancelPendingTasks() {
+        startTimeRecalcTask?.cancel()
+        dismissToastTask?.cancel()
+        dismissFeedbackTask?.cancel()
+    }
+
     func rerollRoute() async {
         guard !isRerollingRoute, swappingStopIndex == nil else { return }
+        startTimeRecalcTask?.cancel()
+        isUpdatingStartTime = false
         isRerollingRoute = true
         defer { isRerollingRoute = false }
 
         haptics.playRandomRoll()
 
-        let region = PilotRegion.fallbackSeedRegions.first(where: { $0.slug == route.regionSlug })
-            ?? PilotRegion(
-                id: 0,
-                slug: route.regionSlug,
-                name: route.regionName,
-                nameEn: route.regionSlug,
-                city: "서울특별시",
-                districts: [],
-                summary: "",
-                tags: [],
-                center: RegionCoordinates(
-                    lat: route.days.first?.stops.first?.place.lat ?? 37.5796,
-                    lng: route.days.first?.stops.first?.place.lng ?? 126.9700
-                ),
-                isPilot: true
-            )
-        let relationship = CompanionRelationship(rawValue: route.relationship)
-            ?? route.partySize.availableRelationships.first
-            ?? .coupleDate
-
-        let configuration = TravelSetupConfiguration(
-            transport: route.transport,
-            duration: route.duration,
-            partySize: route.partySize,
-            relationship: relationship,
-            regionSelectionMode: .manual,
-            region: region
-        )
+        let configuration = makeCurrentConfiguration()
 
         do {
-            let refreshed = try await routeService.recommendRoute(for: configuration)
+            let refreshed = try await routeService.recommendRoute(
+                for: configuration,
+                startTime: selectedStartTime
+            )
             route = refreshed
             selectedDayIndex = min(selectedDayIndex, max(0, refreshed.days.count - 1))
             selectedPlaceID = currentDay.stops.first?.place.id
@@ -126,16 +180,49 @@ final class RouteRecommendationViewModel {
             cameraFitTrigger += 1
             haptics.playSuccessConfirm()
             showFeedbackMessage("같은 권역의 새로운 동선 조합으로 다시 추천했어요.")
+        } catch is CancellationError {
+            return
         } catch {
             haptics.playErrorShake()
             showFeedbackMessage("새 코스를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.")
         }
     }
 
+    private func makeCurrentConfiguration() -> TravelSetupConfiguration {
+        let region = PilotRegion.fallbackSeedRegions.first(where: { $0.slug == route.regionSlug })
+            ?? PilotRegion(
+                id: 0,
+                slug: route.regionSlug,
+                name: route.regionName,
+                nameEn: route.regionSlug,
+                city: route.regionSlug.hasPrefix("gyeonggi-") ? "경기도" : "서울특별시",
+                districts: [],
+                summary: "",
+                tags: [],
+                center: RegionCoordinates(
+                    lat: route.days.first?.stops.first?.place.lat ?? 37.5796,
+                    lng: route.days.first?.stops.first?.place.lng ?? 126.9700
+                ),
+                isPilot: false
+            )
+        let relationship = CompanionRelationship(rawValue: route.relationship)
+            ?? route.partySize.availableRelationships.first
+            ?? .coupleDate
+
+        return TravelSetupConfiguration(
+            transport: route.transport,
+            duration: route.duration,
+            partySize: route.partySize,
+            relationship: relationship,
+            regionSelectionMode: .manual,
+            region: region
+        )
+    }
+
     func swapStop(at index: Int) async {
         let dayIndex = selectedDayIndex
         let day = currentDay
-        guard swappingStopIndex == nil, !isRerollingRoute, day.stops.indices.contains(index) else { return }
+        guard swappingStopIndex == nil, !isRerollingRoute, !isUpdatingStartTime, day.stops.indices.contains(index) else { return }
 
         let previousRoute = route
         let targetPlace = day.stops[index].place

@@ -19,12 +19,15 @@ struct DraggableRouteSheet: View {
     let currentDay: DayRoute
     let selectedDayIndex: Int
     let selectedPlaceID: String?
+    let selectedStartTime: String
+    let isUpdatingStartTime: Bool
     let swappingStopIndex: Int?
     let isRerollingRoute: Bool
     let courseBadge: RouteCourseBadgeKind
     @Binding var detent: RouteSheetDetent
     let containerHeight: CGFloat
     let onSelectDay: (Int) -> Void
+    let onSelectStartTime: (String) -> Void
     let onSelectStop: (RouteStopItem) -> Void
     let onOpenDetail: (Int, RouteStopItem) -> Void
     let onNavigateStop: (RouteStopItem) -> Void
@@ -118,7 +121,7 @@ struct DraggableRouteSheet: View {
                                     isLast: index == currentDay.stops.count - 1,
                                     isSelected: selectedPlaceID == stop.place.id,
                                     isSwapping: swappingStopIndex == index,
-                                    isAnySwapping: swappingStopIndex != nil || isRerollingRoute,
+                                    isAnySwapping: swappingStopIndex != nil || isRerollingRoute || isUpdatingStartTime,
                                     onSelect: { onSelectStop(stop) },
                                     onOpenDetail: { onOpenDetail(index, stop) },
                                     onNavigate: { onNavigateStop(stop) },
@@ -128,12 +131,45 @@ struct DraggableRouteSheet: View {
                             }
                         }
                     }
+                    .opacity(isUpdatingStartTime ? 0.58 : 1.0)
+                    .animation(
+                        reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.34, dampingFraction: 0.78),
+                        value: isUpdatingStartTime
+                    )
                     .frame(maxWidth: 680)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
                     .padding(.bottom, 20)
                 }
+                .overlay(alignment: .top) {
+                    if isUpdatingStartTime {
+                        HStack(spacing: 7) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("\(selectedStartTime) 출발 기준으로 동선 재계산 중...")
+                                .font(.caption2.weight(.semibold))
+                                .fontDesign(.rounded)
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6.5)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(Color.accentColor.opacity(0.26), lineWidth: 0.8)
+                        }
+                        .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                        .padding(.top, 8)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                        .allowsHitTesting(false)
+                    }
+                }
+                .animation(
+                    reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.76),
+                    value: isUpdatingStartTime
+                )
                 .onChange(of: selectedPlaceID) { _, newID in
                     guard let newID else { return }
                     if reduceMotion {
@@ -257,36 +293,61 @@ struct DraggableRouteSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                HStack(spacing: 14) {
-                    RouteMetricLabel(
-                        icon: "point.topleft.down.to.point.bottomright.curvepath.fill",
-                        text: String(format: "%.2f km", currentDay.totalDistanceKm)
-                    )
-
-                    RouteMetricLabel(
-                        icon: route.transport.iconName,
-                        text: "이동 \(currentDay.totalTravelMinutes)분"
-                    )
-
-                    if route.transport == .publicTransit {
-                        RouteMetricLabel(
-                            icon: "tram.fill",
-                            text: "환승 \(currentDay.transitHopCount)회"
-                        )
-                    } else {
-                        RouteMetricLabel(
-                            icon: "mappin.and.ellipse",
-                            text: "\(currentDay.stops.count)곳"
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        routeMetricsRow
+                        Spacer(minLength: 4)
+                        StartTimeMenuChip(
+                            selectedStartTime: selectedStartTime,
+                            isUpdating: isUpdatingStartTime,
+                            isDisabled: isRerollingRoute || swappingStopIndex != nil,
+                            isMultiDay: route.totalDays > 1,
+                            onSelectStartTime: onSelectStartTime
                         )
                     }
 
-                    Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: 6) {
+                        routeMetricsRow
+                        StartTimeMenuChip(
+                            selectedStartTime: selectedStartTime,
+                            isUpdating: isUpdatingStartTime,
+                            isDisabled: isRerollingRoute || swappingStopIndex != nil,
+                            isMultiDay: route.totalDays > 1,
+                            onSelectStartTime: onSelectStartTime
+                        )
+                    }
                 }
             }
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 18)
             .padding(.bottom, 10)
+        }
+    }
+
+    private var routeMetricsRow: some View {
+        HStack(spacing: 12) {
+            RouteMetricLabel(
+                icon: "point.topleft.down.to.point.bottomright.curvepath.fill",
+                text: String(format: "%.2f km", currentDay.totalDistanceKm)
+            )
+
+            RouteMetricLabel(
+                icon: route.transport.iconName,
+                text: "이동 \(currentDay.totalTravelMinutes)분"
+            )
+
+            if route.transport == .publicTransit {
+                RouteMetricLabel(
+                    icon: "tram.fill",
+                    text: "환승 \(currentDay.transitHopCount)회"
+                )
+            } else {
+                RouteMetricLabel(
+                    icon: "mappin.and.ellipse",
+                    text: "\(currentDay.stops.count)곳"
+                )
+            }
         }
     }
 
@@ -413,6 +474,74 @@ private struct CourseOriginBadge: View {
         )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(badge.title)
+    }
+}
+
+private struct StartTimeMenuChip: View {
+    let selectedStartTime: String
+    let isUpdating: Bool
+    let isDisabled: Bool
+    let isMultiDay: Bool
+    let onSelectStartTime: (String) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Menu {
+            Section(isMultiDay ? "1일차 출발 시간 선택" : "출발 시간 선택") {
+                ForEach(RouteStartTimePreset.allCases) { preset in
+                    Button {
+                        onSelectStartTime(preset.rawValue)
+                    } label: {
+                        Label {
+                            Text("\(preset.rawValue) · \(preset.menuSubtitle)")
+                        } icon: {
+                            Image(systemName: selectedStartTime == preset.rawValue ? "checkmark" : preset.iconName)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4.5) {
+                if isUpdating {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(Color.accentColor)
+                } else {
+                    Image(systemName: "clock.fill")
+                        .font(.caption2.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+
+                Text("\(selectedStartTime) 출발")
+                    .font(.caption.weight(.semibold))
+                    .fontDesign(.rounded)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .lineLimit(1)
+
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+                    .opacity(0.75)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.accentColor.opacity(0.12), in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.8)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .animation(
+                reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.35, dampingFraction: 0.65),
+                value: selectedStartTime
+            )
+        }
+        .disabled(isDisabled)
+        .sensoryFeedback(.selection, trigger: selectedStartTime)
+        .accessibilityLabel("출발 시간 \(selectedStartTime), 변경하려면 탭하세요")
     }
 }
 
