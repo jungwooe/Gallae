@@ -1129,3 +1129,346 @@ def test_supabase_fetch_existing_content_ids_paginates_large_tables() -> None:
 
     assert ids == {"1", "2", "3"}
     assert offsets_seen == [0, 2]
+
+
+def test_area_based_list_defaults_to_arrange_q_and_cli_supports_arrange_override() -> None:
+    observed_arranges: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        observed_arranges.append(request.url.params["arrange"])
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "header": {"resultCode": "0000", "resultMsg": "OK"},
+                    "body": {"items": {"item": []}},
+                }
+            },
+        )
+
+    with TourAPIClient(
+        api_key="dummy-key",
+        request_delay=0.0,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    ) as client:
+        client.fetch_area_based_list(area_code="1", content_type_id="12")
+        client.fetch_area_based_list(area_code="1", content_type_id="14", arrange="o")
+
+    assert observed_arranges == ["Q", "O"]
+
+    parser = build_arg_parser()
+    default_args = parser.parse_args([])
+    assert default_args.arrange == "Q"
+    assert default_args.content_types == "12,14,39"
+    assert default_args.max_pages == 5
+
+    custom_args = parser.parse_args(["--arrange", "r", "--max-pages", "3", "--require-image"])
+    assert custom_args.arrange == "R"
+    assert custom_args.max_pages == 3
+    assert custom_args.require_image is True
+
+
+def test_content_type_28_leports_maps_to_attraction_and_parses_leports_intro_fields() -> None:
+    assert classify_category("28", "뚝섬 한강 카약 체험") == "attraction"
+
+    list_item = {
+        "contentid": "280001",
+        "contenttypeid": "28",
+        "title": "뚝섬 한강 카약 체험",
+        "areacode": "1",
+        "sigungucode": "6",
+        "addr1": "서울특별시 광진구 강변북로 139",
+        "firstimage": "http://tong.visitkorea.or.kr/cms/resource/28/280001_image2_1.jpg",
+        "mapx": "127.0699",
+        "mapy": "37.5293",
+    }
+    common_item = {
+        "contentid": "280001",
+        "overview": "한강 위에서 도심 스카이라인을 감상하며 즐기는 수상 레포츠 체험입니다.",
+    }
+    intro_item = {
+        "contentid": "280001",
+        "contenttypeid": "28",
+        "usetimeleports": "10:00 ~ 19:00",
+        "restdateleports": "매주 화요일 휴무",
+        "parkingleports": "뚝섬한강공원 공영주차장 보유 (유료)",
+        "usefeeleports": "25,000원",
+    }
+
+    merged = merge_tour_responses(list_item, common_item, intro_item)
+    assert merged is not None
+    ingested = transform_to_ingested_place(merged)
+    assert ingested.place.category == "attraction"
+    assert ingested.tour_content_type_id == "28"
+    assert ingested.place.operating_hours == "10:00-19:00"
+    assert ingested.place.closed_days == ["화"]
+    assert ingested.place.parking_walk_min == 0
+    assert ingested.image_url == "https://tong.visitkorea.or.kr/cms/resource/28/280001_image2_1.jpg"
+
+    # run_pipeline end-to-end에서 --content-types 28 지정 시 attraction으로 적재되는지 확인
+    upserted_rows: list[dict[str, Any]] = []
+    seen_content_types: list[str] = []
+
+    def tour_handler(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.rsplit("/", 1)[-1]
+        if op == "areaBasedList2":
+            seen_content_types.append(request.url.params["contentTypeId"])
+            assert request.url.params["arrange"] == "Q"
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {"totalCount": 1, "items": {"item": [list_item]}},
+                    }
+                },
+            )
+        if op == "detailCommon2":
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {"items": {"item": common_item}},
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "header": {"resultCode": "0000", "resultMsg": "OK"},
+                    "body": {"items": {"item": intro_item}},
+                }
+            },
+        )
+
+    def supabase_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=[])
+        body = json.loads(request.content.decode("utf-8"))
+        upserted_rows.extend(body)
+        return httpx.Response(201, json=body)
+
+    class StubGenerator(GeminiMissionGenerator):
+        def __init__(self) -> None:
+            self.model = "gemini-3.5-flash-lite"
+
+        def generate_for_places(self, targets: list[Any]) -> dict[str, list[str]]:
+            return {
+                item.place.id: [f"{item.place.name} 미션 1", f"{item.place.name} 미션 2"]
+                for item in targets
+            }
+
+    summary = run_pipeline(
+        area_codes=["1"],
+        content_types=["28"],
+        limit_per_type=5,
+        dry_run=False,
+        tour_client=TourAPIClient(
+            api_key="dummy-key",
+            request_delay=0.0,
+            http_client=httpx.Client(transport=httpx.MockTransport(tour_handler)),
+        ),
+        mission_generator=StubGenerator(),
+        repository=SupabasePlacesRepository(
+            supabase_url="https://example.supabase.co",
+            api_key="service-role-key",
+            http_client=httpx.Client(transport=httpx.MockTransport(supabase_handler)),
+        ),
+    )
+
+    assert seen_content_types == ["28"]
+    assert summary.upserted_count == 1
+    assert upserted_rows[0]["category"] == "attraction"
+    assert upserted_rows[0]["tour_content_type_id"] == "28"
+
+
+def test_overfetching_paginates_until_limit_per_type_met_and_reports_filter_reasons() -> None:
+    """오버페칭(numOfRows 확대 + pageNo 증가)으로 필터링/기존 스킵 이후에도 목표 신규 건수를 충족하고 사유별 로그를 출력합니다."""
+    observed_list_calls: list[dict[str, str]] = []
+    upserted_rows: list[dict[str, Any]] = []
+
+    def _valid_item(cid: str, title: str, lat: str, lng: str) -> dict[str, Any]:
+        return {
+            "contentid": cid,
+            "contenttypeid": "12",
+            "title": title,
+            "areacode": "1",
+            "sigungucode": "23",
+            "addr1": "서울특별시 종로구 사직로 161",
+            "firstimage": f"http://tong.visitkorea.or.kr/cms/resource/{cid}_image.jpg",
+            "mapx": lng,
+            "mapy": lat,
+        }
+
+    # page 1: 기존 2건, 이미지 누락 1건, 좌표 이상치 1건, 중복 1건, 제목 누락(기타 필터) 1건, 유효 신규 2건
+    page1_items = [
+        _valid_item("10001", "이미적재 경복궁", "37.5796", "126.9770"),
+        _valid_item("10002", "이미적재 창덕궁", "37.5794", "126.9910"),
+        {
+            **_valid_item("10003", "이미지없는 관광지", "37.5780", "126.9750"),
+            "firstimage": "",
+        },
+        {
+            **_valid_item("10004", "좌표이상치 관광지", "0", "0"),
+        },
+        {
+            "contentid": "",
+            "contenttypeid": "12",
+            "title": "아이디누락 항목",
+            "areacode": "1",
+            "mapx": "126.9760",
+            "mapy": "37.5760",
+        },
+        _valid_item("20001", "신규 관광지 A", "37.5750", "126.9760"),
+        _valid_item("20001", "신규 관광지 A 중복", "37.5750", "126.9760"),
+        _valid_item("20002", "신규 관광지 B", "37.5740", "126.9820"),
+    ]
+    # page 2: 유효 신규 3건 중 목표(4건) 충족을 위해 2건만 수집하고 중단
+    page2_items = [
+        _valid_item("20003", "신규 관광지 C", "37.5720", "126.9880"),
+        _valid_item("20004", "신규 관광지 D", "37.5710", "126.9930"),
+        _valid_item("20005", "목표초과 미수집 E", "37.5700", "126.9990"),
+    ]
+
+    def tour_handler(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.rsplit("/", 1)[-1]
+        if op == "areaBasedList2":
+            observed_list_calls.append(dict(request.url.params))
+            page_no = int(request.url.params["pageNo"])
+            items = page1_items if page_no == 1 else page2_items
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {"totalCount": 120, "items": {"item": items}},
+                    }
+                },
+            )
+        cid = request.url.params["contentId"]
+        if op == "detailCommon2":
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "header": {"resultCode": "0000", "resultMsg": "OK"},
+                        "body": {"items": {"item": {"contentid": cid, "overview": f"{cid} 설명"}}},
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "header": {"resultCode": "0000", "resultMsg": "OK"},
+                    "body": {"items": {"item": {"contentid": cid, "usetime": "09:00 ~ 18:00"}}},
+                }
+            },
+        )
+
+    def supabase_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=[{"tour_content_id": "10001"}, {"tour_content_id": "10002"}])
+        body = json.loads(request.content.decode("utf-8"))
+        upserted_rows.extend(body)
+        return httpx.Response(201, json=body)
+
+    class StubGenerator(GeminiMissionGenerator):
+        def __init__(self) -> None:
+            self.model = "gemini-3.5-flash-lite"
+
+        def generate_for_places(self, targets: list[Any]) -> dict[str, list[str]]:
+            return {
+                item.place.id: [f"{item.place.name} 미션 A", f"{item.place.name} 미션 B"]
+                for item in targets
+            }
+
+    summary = run_pipeline(
+        area_codes=["1"],
+        content_types=["12"],
+        limit_per_type=4,
+        require_image=True,
+        dry_run=False,
+        skip_existing=True,
+        tour_client=TourAPIClient(
+            api_key="dummy-key",
+            request_delay=0.0,
+            http_client=httpx.Client(transport=httpx.MockTransport(tour_handler)),
+        ),
+        mission_generator=StubGenerator(),
+        repository=SupabasePlacesRepository(
+            supabase_url="https://example.supabase.co",
+            api_key="service-role-key",
+            http_client=httpx.Client(transport=httpx.MockTransport(supabase_handler)),
+        ),
+    )
+
+    # numOfRows는 min(100, max(4 * 3, 40)) == 40, arrange == Q, 2페이지 조회 후 목표 4건 충족
+    assert len(observed_list_calls) == 2
+    assert observed_list_calls[0]["arrange"] == "Q"
+    assert observed_list_calls[0]["numOfRows"] == "40"
+    assert observed_list_calls[0]["pageNo"] == "1"
+    assert observed_list_calls[1]["pageNo"] == "2"
+
+    assert summary.upserted_count == 4
+    assert [row["tour_content_id"] for row in upserted_rows] == ["20001", "20002", "20003", "20004"]
+    assert summary.skipped_existing_count == 2
+    assert summary.filtered_missing_image == 1
+    assert summary.filtered_invalid_coords == 1
+    assert summary.deduplicated_count == 1
+    assert summary.filtered_other == 1
+    assert summary.filtered_excluded_count == 4
+
+    report = format_summary_report(summary)
+    assert "이미지 누락 1" in report
+    assert "좌표 이상치 1" in report
+    assert "중복 1" in report
+    assert "기타 필터 1" in report
+
+
+def test_overfetching_respects_max_pages_cap_to_prevent_infinite_loop() -> None:
+    """모든 항목이 필터링되어 목표 건수에 도달하지 못하더라도 최대 페이지 상한(기본 5페이지)에서 안전하게 종료합니다."""
+    pages_requested: list[int] = []
+
+    def tour_handler(request: httpx.Request) -> httpx.Response:
+        page_no = int(request.url.params["pageNo"])
+        pages_requested.append(page_no)
+        # 매 페이지 새로운 contentid지만 좌표 이상치로 모두 탈락
+        items = [
+            {
+                "contentid": f"bad-{page_no}-{idx}",
+                "contenttypeid": "14",
+                "title": f"좌표불량 문화시설 {page_no}-{idx}",
+                "areacode": "1",
+                "mapx": "",
+                "mapy": "",
+            }
+            for idx in range(3)
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "header": {"resultCode": "0000", "resultMsg": "OK"},
+                    "body": {"totalCount": 500, "items": {"item": items}},
+                }
+            },
+        )
+
+    summary = run_pipeline(
+        area_codes=["1"],
+        content_types=["14"],
+        limit_per_type=10,
+        dry_run=True,
+        tour_client=TourAPIClient(
+            api_key="dummy-key",
+            request_delay=0.0,
+            http_client=httpx.Client(transport=httpx.MockTransport(tour_handler)),
+        ),
+    )
+
+    assert pages_requested == [1, 2, 3, 4, 5]
+    assert summary.mapped_count == 0
+    assert summary.filtered_invalid_coords == 15

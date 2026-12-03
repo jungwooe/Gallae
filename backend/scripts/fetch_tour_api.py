@@ -29,6 +29,9 @@
 
     # 5. 서울 + 경기 전역 일괄 수집 후 결과 JSON 로컬 백업 병행
     .venv/bin/python scripts/fetch_tour_api.py --area-code 1,31 --limit-per-type 100 --output-json /tmp/places_preview.json
+
+    # 6. 서울 관광지(12)·문화시설(14)·레포츠/체험(28)만 대표이미지 필수 정렬(Q)로 집중 보강
+    .venv/bin/python scripts/fetch_tour_api.py --area-code 1 --content-types 12,14,28 --arrange Q --limit-per-type 40 --skip-existing
 """
 
 from __future__ import annotations
@@ -74,6 +77,9 @@ DEFAULT_TOUR_API_BASE_URL = "https://apis.data.go.kr/B551011/KorService2"
 DEFAULT_MOBILE_OS = "ETC"
 DEFAULT_MOBILE_APP = "TravelMission"
 DEFAULT_CONTENT_TYPES: tuple[str, ...] = ("12", "14", "39")
+DEFAULT_ARRANGE = "Q"
+VALID_ARRANGE_OPTIONS: tuple[str, ...] = ("A", "C", "D", "O", "Q", "R")
+DEFAULT_MAX_PAGES = 5
 
 
 def mask_service_key(text: str) -> str:
@@ -476,8 +482,10 @@ class PipelineSummary:
     dry_run: bool
     raw_fetched: int = 0
     skipped_existing_count: int = 0
+    filtered_missing_image: int = 0
     filtered_invalid_coords: int = 0
     deduplicated_count: int = 0
+    filtered_other: int = 0
     mapped_count: int = 0
     missions_generated: int = 0
     missions_skipped: int = 0
@@ -488,8 +496,13 @@ class PipelineSummary:
 
     @property
     def filtered_excluded_count(self) -> int:
-        """좌표 이상/누락 및 중복 제거로 필터링 제외된 총 건수."""
-        return self.filtered_invalid_coords + self.deduplicated_count
+        """이미지 누락, 좌표 이상치, 중복 제거, 기타 필터로 제외된 총 건수."""
+        return (
+            self.filtered_missing_image
+            + self.filtered_invalid_coords
+            + self.deduplicated_count
+            + self.filtered_other
+        )
 
 
 # =============================================================================
@@ -615,9 +628,9 @@ def classify_category(
     overview: str = "",
     first_menu: str = "",
 ) -> PlaceCategory:
-    """TourAPI contentTypeId(12/14/39) 및 소분류/키워드를 앱 카테고리(attraction/cafe/restaurant)로 매핑합니다."""
+    """TourAPI contentTypeId(12/14/28/39) 및 소분류/키워드를 앱 카테고리(attraction/cafe/restaurant)로 매핑합니다."""
     ctype = str(content_type_id).strip()
-    if ctype in {"12", "14"}:
+    if ctype in {"12", "14", "28"}:
         return "attraction"
 
     if ctype == "39":
@@ -1184,6 +1197,11 @@ def merge_tour_responses(
         raw_closed = str(intro.get("restdateculture") or intro.get("restdate") or "")
         raw_parking = str(intro.get("parkingculture") or intro.get("parking") or "")
         use_fee = str(intro.get("usefee") or "")
+    elif content_type_id == "28":
+        raw_hours = str(intro.get("usetimeleports") or intro.get("usetime") or "")
+        raw_closed = str(intro.get("restdateleports") or intro.get("restdate") or "")
+        raw_parking = str(intro.get("parkingleports") or intro.get("parking") or "")
+        use_fee = str(intro.get("usefeeleports") or intro.get("usefee") or "")
     elif content_type_id == "39":
         raw_hours = str(intro.get("opentimefood") or intro.get("usetime") or "")
         raw_closed = str(intro.get("restdatefood") or intro.get("restdate") or "")
@@ -1248,6 +1266,7 @@ class TourAPIClient:
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(timeout=timeout)
         self._sleep = sleep_fn
+        self.last_total_count: int | None = None
 
     def close(self) -> None:
         if self._owns_client:
@@ -1271,7 +1290,25 @@ class TourAPIClient:
             return None
         return None
 
+    @staticmethod
+    def _extract_total_count(payload: dict[str, Any]) -> int | None:
+        response = payload.get("response")
+        if not isinstance(response, dict):
+            return None
+        body = response.get("body")
+        if not isinstance(body, dict):
+            return None
+        raw_total = body.get("totalCount")
+        if raw_total is None or raw_total == "":
+            return None
+        try:
+            parsed = int(raw_total)
+            return parsed if parsed >= 0 else None
+        except (TypeError, ValueError):
+            return None
+
     def _get(self, operation: str, extra_params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.last_total_count = None
         params: dict[str, Any] = {
             "serviceKey": self.service_key,
             "MobileOS": DEFAULT_MOBILE_OS,
@@ -1304,6 +1341,7 @@ class TourAPIClient:
                     ) from exc
 
                 items = extract_tour_items(payload)
+                self.last_total_count = self._extract_total_count(payload)
                 if self.request_delay > 0:
                     self._sleep(self.request_delay)
                 return items
@@ -1384,17 +1422,19 @@ class TourAPIClient:
         area_code: str,
         content_type_id: str,
         sigungu_code: str | None = None,
+        arrange: str = DEFAULT_ARRANGE,
         num_of_rows: int = 20,
         page_no: int = 1,
     ) -> list[dict[str, Any]]:
         """지역기반 관광정보조회 (`areaBasedList2`)."""
+        resolved_arrange = (arrange or DEFAULT_ARRANGE).strip().upper()
         return self._get(
             "areaBasedList2",
             {
                 "areaCode": area_code,
                 "sigunguCode": sigungu_code,
                 "contentTypeId": content_type_id,
-                "arrange": "O",
+                "arrange": resolved_arrange,
                 "numOfRows": num_of_rows,
                 "pageNo": page_no,
             },
@@ -2117,8 +2157,13 @@ def collect_dry_run_records(
     content_types: list[str] | None = None,
     existing_content_ids: set[str] | None = None,
     limit_per_type: int | None = None,
-) -> tuple[list[RawTourPlace], int, int, int]:
-    """내장 TourAPI 4.0 표준 샘플 JSON을 파싱·병합해 (유효 레코드, 전체 원본 수, 좌표 필터링 수, 기존 스킵 수)를 반환합니다."""
+    require_image: bool = False,
+) -> tuple[list[RawTourPlace], int, int, int, int, int]:
+    """내장 TourAPI 4.0 표준 샘플 JSON을 파싱·병합해 수집 결과와 필터링 통계를 반환합니다.
+
+    Returns:
+        (유효 레코드, 전체 원본 수, 이미지 누락 수, 좌표 이상치 수, 기타 필터 수, 기존 스킵 수)
+    """
     raw_items = extract_tour_items(DRY_RUN_SAMPLE_LIST_RESPONSE)
     filtered_items: list[dict[str, Any]] = []
     for item in raw_items:
@@ -2131,7 +2176,9 @@ def collect_dry_run_records(
         filtered_items.append(item)
 
     valid_records: list[RawTourPlace] = []
+    missing_image_count = 0
     invalid_coord_count = 0
+    other_filtered_count = 0
     skipped_existing_count = 0
     per_type_counts: dict[str, int] = {}
     existing_set = existing_content_ids or set()
@@ -2146,14 +2193,35 @@ def collect_dry_run_records(
             continue
         common = DRY_RUN_SAMPLE_COMMON_BY_ID.get(cid, {})
         intro = DRY_RUN_SAMPLE_INTRO_BY_ID.get(cid, {})
+        if require_image and not (
+            normalize_image_url(common.get("firstimage") or item.get("firstimage"))
+            or normalize_image_url(common.get("firstimage2") or item.get("firstimage2"))
+        ):
+            missing_image_count += 1
+            continue
         merged = merge_tour_responses(item, common, intro)
         if merged is None:
-            invalid_coord_count += 1
+            coords = parse_and_validate_coordinates(
+                item.get("mapy") if item.get("mapy") not in (None, "") else common.get("mapy"),
+                item.get("mapx") if item.get("mapx") not in (None, "") else common.get("mapx"),
+                area_code=str(item.get("areacode") or common.get("areacode") or "") or None,
+            )
+            if coords is None:
+                invalid_coord_count += 1
+            else:
+                other_filtered_count += 1
             continue
         valid_records.append(merged)
         per_type_counts[ctype] = per_type_counts.get(ctype, 0) + 1
 
-    return valid_records, len(filtered_items), invalid_coord_count, skipped_existing_count
+    return (
+        valid_records,
+        len(filtered_items),
+        missing_image_count,
+        invalid_coord_count,
+        other_filtered_count,
+        skipped_existing_count,
+    )
 
 
 def _is_fatal_tour_auth_error(exc: TourAPIError) -> bool:
@@ -2177,6 +2245,9 @@ def run_pipeline(
     sigungu_codes: list[str] | None = None,
     preset: str = "capital",
     content_types: list[str] | None = None,
+    arrange: str = DEFAULT_ARRANGE,
+    max_pages: int = DEFAULT_MAX_PAGES,
+    require_image: bool = False,
     limit: int | None = None,
     limit_per_type: int | None = None,
     dry_run: bool = False,
@@ -2198,6 +2269,8 @@ def run_pipeline(
     settings = get_settings()
 
     active_content_types = content_types or list(DEFAULT_CONTENT_TYPES)
+    resolved_arrange = (arrange or DEFAULT_ARRANGE).strip().upper()
+    resolved_max_pages = max(1, max_pages)
     summary = PipelineSummary(dry_run=dry_run)
 
     # `--skip-existing` 기본값은 True (기존 `--skip-existing-missions` 단독 호출 하위 호환 유지)
@@ -2251,15 +2324,25 @@ def run_pipeline(
         valid_records: list[RawTourPlace] = []
         if dry_run and tour_client is None:
             logger.info("[DRY-RUN] 내장 TourAPI 4.0 표준 샘플 JSON으로 파이프라인을 실행합니다.")
-            valid_records, raw_fetched, invalid_coords, skipped_existing = collect_dry_run_records(
+            (
+                valid_records,
+                raw_fetched,
+                missing_images,
+                invalid_coords,
+                other_filtered,
+                skipped_existing,
+            ) = collect_dry_run_records(
                 area_codes=area_codes,
                 sigungu_codes=sigungu_codes,
                 content_types=active_content_types,
                 existing_content_ids=existing_content_ids if resolved_skip_existing else None,
                 limit_per_type=effective_per_type_limit,
+                require_image=require_image,
             )
             summary.raw_fetched = raw_fetched
+            summary.filtered_missing_image = missing_images
             summary.filtered_invalid_coords = invalid_coords
+            summary.filtered_other = other_filtered
             summary.skipped_existing_count = skipped_existing
         else:
             targets = resolve_collection_targets(
@@ -2284,9 +2367,8 @@ def run_pipeline(
             else:
                 slot_target = max(2, math.ceil(((effective_total_limit or 30) * 1.5) / total_slots))
 
-            # 대량 수집 시 페이지당 최대 100건까지 요청해 호출 수 절감
-            page_size = min(100, max(20, slot_target))
-            max_pages = 50
+            # 오버페칭: 기존 DB 스킵 및 필터링 탈락 이후에도 목표 신규 건수(slot_target)를 채울 수 있도록 넉넉하게 조회
+            page_size = min(100, max(slot_target * 3, 40))
             seen_run_cids: set[str] = set()
 
             try:
@@ -2299,26 +2381,33 @@ def run_pipeline(
                         seen_slot_cids: set[str] = set()
                         page_no = 1
 
-                        while page_no <= max_pages and collected_for_slot < slot_target:
+                        while page_no <= resolved_max_pages and collected_for_slot < slot_target:
                             if effective_total_limit is not None and len(valid_records) >= effective_total_limit * 2:
                                 break
 
                             logger.info(
-                                "TourAPI areaBasedList2 조회: areaCode=%s, sigunguCode=%s, contentTypeId=%s, page=%d, rows=%d",
+                                "TourAPI areaBasedList2 조회: areaCode=%s, sigunguCode=%s, "
+                                "contentTypeId=%s, arrange=%s, page=%d/%d, rows=%d (현재 확보 %d/%d)",
                                 ac,
                                 sc or "ALL",
                                 ctype,
+                                resolved_arrange,
                                 page_no,
+                                resolved_max_pages,
                                 page_size,
+                                collected_for_slot,
+                                slot_target,
                             )
                             try:
                                 items = client.fetch_area_based_list(
                                     area_code=ac,
                                     sigungu_code=sc,
                                     content_type_id=ctype,
+                                    arrange=resolved_arrange,
                                     num_of_rows=page_size,
                                     page_no=page_no,
                                 )
+                                page_total_count = getattr(client, "last_total_count", None)
                             except TourAPIError as exc:
                                 if _is_fatal_tour_auth_error(exc):
                                     raise
@@ -2355,7 +2444,7 @@ def run_pipeline(
 
                                 cid = str(list_item.get("contentid") or "").strip()
                                 if not cid:
-                                    summary.filtered_invalid_coords += 1
+                                    summary.filtered_other += 1
                                     continue
 
                                 # 1) 이미 Supabase에 적재된 장소는 상세 API 및 Gemini 호출을 즉시 스킵 (멱등성 보장)
@@ -2368,7 +2457,15 @@ def run_pipeline(
                                     summary.deduplicated_count += 1
                                     continue
 
-                                # 3) 좌표 1차 사전 필터링 (불필요한 detailCommon2/detailIntro2 호출 절약)
+                                # 3) 이미지 필수 필터 활성 시 대표 이미지 사전 확인 (불필요한 상세 API 호출 절약)
+                                if require_image and not (
+                                    normalize_image_url(list_item.get("firstimage"))
+                                    or normalize_image_url(list_item.get("firstimage2"))
+                                ):
+                                    summary.filtered_missing_image += 1
+                                    continue
+
+                                # 4) 좌표 1차 사전 필터링 (불필요한 detailCommon2/detailIntro2 호출 절약)
                                 pre_coords = parse_and_validate_coordinates(
                                     list_item.get("mapy"),
                                     list_item.get("mapx"),
@@ -2401,16 +2498,66 @@ def run_pipeline(
                                     fallback_sigungu_code=sc or "",
                                 )
                                 if merged is None:
-                                    summary.filtered_invalid_coords += 1
+                                    rechecked_coords = parse_and_validate_coordinates(
+                                        list_item.get("mapy") if list_item.get("mapy") not in (None, "") else common.get("mapy"),
+                                        list_item.get("mapx") if list_item.get("mapx") not in (None, "") else common.get("mapx"),
+                                        area_code=str(list_item.get("areacode") or common.get("areacode") or ac) or None,
+                                    )
+                                    if rechecked_coords is None:
+                                        summary.filtered_invalid_coords += 1
+                                    else:
+                                        summary.filtered_other += 1
+                                    continue
+
+                                if require_image and not (
+                                    normalize_image_url(merged.first_image)
+                                    or normalize_image_url(merged.first_image2)
+                                ):
+                                    summary.filtered_missing_image += 1
+                                    continue
+
+                                # 동일명·근접좌표(<=120m) 중복은 슬롯 목표 건수에 산입하지 않고 더 풍부한 메타데이터 유지
+                                norm_title = _normalize_title_for_dedup(merged.title)
+                                near_dup_idx: int | None = None
+                                if norm_title:
+                                    for idx, existing_rec in enumerate(valid_records):
+                                        if norm_title == _normalize_title_for_dedup(existing_rec.title):
+                                            if (
+                                                haversine_km(
+                                                    merged.lat,
+                                                    merged.lng,
+                                                    existing_rec.lat,
+                                                    existing_rec.lng,
+                                                )
+                                                <= 0.12
+                                            ):
+                                                near_dup_idx = idx
+                                                break
+                                if near_dup_idx is not None:
+                                    summary.deduplicated_count += 1
+                                    seen_run_cids.add(cid)
+                                    if _record_richness_score(merged) > _record_richness_score(
+                                        valid_records[near_dup_idx]
+                                    ):
+                                        valid_records[near_dup_idx] = merged
                                     continue
 
                                 seen_run_cids.add(cid)
                                 valid_records.append(merged)
                                 collected_for_slot += 1
 
-                            if len(items) < page_size:
+                            if page_total_count is not None and page_no * page_size >= page_total_count:
                                 break
                             page_no += 1
+
+                        logger.info(
+                            "슬롯 수집 완료 (areaCode=%s, sigunguCode=%s, contentTypeId=%s): 목표 %d건 중 %d건 확보",
+                            ac,
+                            sc or "ALL",
+                            ctype,
+                            slot_target,
+                            collected_for_slot,
+                        )
             finally:
                 if owns_tour_client:
                     client.close()
@@ -2420,6 +2567,15 @@ def run_pipeline(
         # ---------------------------------------------------------------------
         deduped_records, dup_count = deduplicate_tour_records(valid_records)
         summary.deduplicated_count += dup_count
+        logger.info(
+            "필터링 요약: 총 제외 %d건 (이미지 누락 %d, 좌표 이상치 %d, 중복 %d, 기타 필터 %d) / 기존 스킵 %d건",
+            summary.filtered_excluded_count,
+            summary.filtered_missing_image,
+            summary.filtered_invalid_coords,
+            summary.deduplicated_count,
+            summary.filtered_other,
+            summary.skipped_existing_count,
+        )
 
         if effective_total_limit is not None:
             deduped_records = deduped_records[:effective_total_limit]
@@ -2588,7 +2744,30 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--content-types",
         type=str,
         default="12,14,39",
-        help="수집할 TourAPI contentTypeId 목록 (기본: 12,14,39 = 관광지, 문화시설, 음식점/카페)",
+        help="수집할 TourAPI contentTypeId 목록 (기본: 12,14,39 = 관광지, 문화시설, 음식점/카페; 28=레포츠/체험 지원)",
+    )
+    parser.add_argument(
+        "--arrange",
+        type=lambda v: v.strip().upper(),
+        choices=VALID_ARRANGE_OPTIONS,
+        default=DEFAULT_ARRANGE,
+        help=(
+            "TourAPI areaBasedList2 정렬 옵션 "
+            "(기본: Q=수정일순·대표이미지 필수, O=제목순·이미지 필수, R=생성일순·이미지 필수, "
+            "A=제목순, C=수정일순, D=생성일순)"
+        ),
+    )
+    parser.add_argument(
+        "--max-pages",
+        type=int,
+        default=DEFAULT_MAX_PAGES,
+        help="슬롯별 areaBasedList2 최대 조회 페이지 상한 (무한 루프 방지, 기본: 5)",
+    )
+    parser.add_argument(
+        "--require-image",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="대표 이미지(firstimage/firstimage2)가 없는 항목을 클라이언트 측에서 추가 필터링합니다 (기본: False).",
     )
     parser.add_argument(
         "--limit-per-type",
@@ -2665,7 +2844,8 @@ def format_summary_report(summary: PipelineSummary) -> str:
         f"- 신규 Upsert 건수        : {summary.upserted_count}",
         f"- 기존 스킵 건수          : {summary.skipped_existing_count}",
         f"- 필터링 제외 건수        : {summary.filtered_excluded_count} "
-        f"(좌표 누락/이상치 {summary.filtered_invalid_coords}, 중복 제거 {summary.deduplicated_count})",
+        f"(이미지 누락 {summary.filtered_missing_image}, 좌표 이상치 {summary.filtered_invalid_coords}, "
+        f"중복 {summary.deduplicated_count}, 기타 필터 {summary.filtered_other})",
         f"- 실패 건수               : {summary.failed_count}",
         "------------------------------------------------------------",
         f"- 원본 수집 건수          : {summary.raw_fetched}",
@@ -2712,6 +2892,9 @@ def main(argv: list[str] | None = None) -> int:
             sigungu_codes=_parse_csv_arg(args.sigungu_code),
             preset=args.preset,
             content_types=_parse_csv_arg(args.content_types),
+            arrange=args.arrange,
+            max_pages=args.max_pages,
+            require_image=args.require_image,
             limit=args.limit,
             limit_per_type=args.limit_per_type,
             dry_run=args.dry_run,
