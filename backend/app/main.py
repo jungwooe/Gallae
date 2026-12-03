@@ -1,6 +1,7 @@
 import logging
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -36,7 +37,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
             "detail": "요청 형식이 올바르지 않아요. 필수 항목과 입력값을 다시 확인해 주세요.",
             "error_code": "VALIDATION_ERROR",
             "retryable": False,
-            "errors": exc.errors(),
+            "errors": jsonable_encoder(exc.errors()),
         },
     )
 

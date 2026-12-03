@@ -5,7 +5,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.models.route import Place
 from app.services.place_catalog import set_supabase_places_fetcher
+from app.services.route_optimizer import _is_open_for_visit
 
 client = TestClient(app)
 
@@ -702,3 +704,174 @@ def test_supabase_failure_preserves_seed_places_seoul_fallback() -> None:
     assert rec_resp.status_code == 200
     assert rec_resp.json()["region_slug"] == "seochon-buamdong"
     assert len(rec_resp.json()["days"][0]["stops"]) >= 4
+
+
+def test_start_time_validation_accepts_0800_to_1800_and_rejects_invalid() -> None:
+    # 기본값 생략 시 10:00 하위 호환성 유지
+    default_resp = client.post(
+        "/api/routes/recommend",
+        json={
+            "region_slug": "seochon-buamdong",
+            "transport": "publicTransit",
+            "duration": "dayTrip",
+        },
+    )
+    assert default_resp.status_code == 200
+    assert default_resp.json()["days"][0]["stops"][0]["arrival_time"] == "10:00"
+
+    # 허용 범위 경계값 08:00, 18:00 정상 통과
+    for valid_start in ("08:00", "10:00", "14:30", "18:00"):
+        resp = client.post(
+            "/api/routes/recommend",
+            json={
+                "region_slug": "seongsu-seoulforest",
+                "transport": "publicTransit",
+                "duration": "dayTrip",
+                "start_time": valid_start,
+            },
+        )
+        assert resp.status_code == 200, f"start_time={valid_start} should succeed"
+
+    # 허용 범위 초과 또는 형식 오류는 422 반환
+    for invalid_start in ("07:59", "18:01", "21:00", "10:60", "25:00", "afternoon"):
+        resp = client.post(
+            "/api/routes/recommend",
+            json={
+                "region_slug": "seongsu-seoulforest",
+                "transport": "publicTransit",
+                "duration": "dayTrip",
+                "start_time": invalid_start,
+            },
+        )
+        assert resp.status_code == 422, f"start_time={invalid_start} should fail validation"
+
+
+def test_afternoon_start_time_1430_omits_lunch_and_shifts_timeline() -> None:
+    """14:30 오후 출발 시 점심 식사 제약을 생략하고 14:30 시작 오후 관광·카페·저녁 코스를 생성한다."""
+    for slug in ("seochon-buamdong", "seongsu-seoulforest", "yeonnam-mangwon"):
+        resp = client.post(
+            "/api/routes/recommend",
+            json={
+                "region_slug": slug,
+                "transport": "publicTransit",
+                "duration": "dayTrip",
+                "party_size": "duo",
+                "relationship": "coupleDate",
+                "start_time": "14:30",
+            },
+        )
+        assert resp.status_code == 200
+        day = resp.json()["days"][0]
+        assert day["solver_status"] == "OPTIMAL_ORTOOLS"
+        stops = day["stops"]
+        assert 4 <= len(stops) <= 5
+        assert stops[0]["arrival_time"] == "14:30"
+
+        # 점심 식사 슬롯이 없어야 하며 식당은 저녁 1곳만 포함
+        assert all(s["slot_label"] != "점심 식사" for s in stops)
+        restaurants = [s for s in stops if s["place"]["category"] == "restaurant"]
+        assert len(restaurants) == 1
+        assert restaurants[0]["slot_label"] == "저녁 식사"
+        assert _to_minutes(restaurants[0]["arrival_time"]) >= 17 * 60 + 15
+
+        # 카페 및 오후 관광지 포함 확인
+        assert any(s["place"]["category"] == "cafe" for s in stops)
+        assert any(s["place"]["category"] == "attraction" for s in stops)
+
+        # 모든 스팟의 영업시간 및 브레이크 타임 준수 검증
+        for stop in stops:
+            place_obj = Place.model_validate(stop["place"])
+            assert _is_open_for_visit(place_obj, _to_minutes(stop["arrival_time"])), (
+                f"{slug} afternoon stop violated hours/break: {stop['place']['name']} "
+                f"{stop['arrival_time']}-{stop['departure_time']} "
+                f"(hours={stop['place']['operating_hours']}, break={stop['place']['break_time']})"
+            )
+
+
+def test_evening_start_time_1730_builds_light_dinner_and_night_cafe_course() -> None:
+    """17:00 이후 출발 시 저녁 식사 및 야간·카페 중심의 3~4스팟 가벼운 코스로 구성한다."""
+    for start_time in ("17:00", "17:30", "18:00"):
+        resp = client.post(
+            "/api/routes/recommend",
+            json={
+                "region_slug": "seochon-buamdong",
+                "transport": "publicTransit",
+                "duration": "dayTrip",
+                "party_size": "duo",
+                "relationship": "coupleDate",
+                "start_time": start_time,
+            },
+        )
+        assert resp.status_code == 200
+        day = resp.json()["days"][0]
+        assert day["solver_status"] == "OPTIMAL_ORTOOLS"
+        stops = day["stops"]
+        assert 3 <= len(stops) <= 4
+        assert stops[0]["arrival_time"] == start_time
+        assert all(s["slot_label"] != "점심 식사" for s in stops)
+        assert any(s["slot_label"] == "저녁 식사" for s in stops)
+        assert any(s["place"]["category"] == "cafe" for s in stops)
+
+        # 18:00 마감 박물관 등 영업 종료 장소를 마감 이후에 배치하지 않았는지 엄격 검증
+        for stop in stops:
+            place_obj = Place.model_validate(stop["place"])
+            assert _is_open_for_visit(place_obj, _to_minutes(stop["arrival_time"])), (
+                f"Evening stop violated hours/break: {stop['place']['name']} "
+                f"{stop['arrival_time']}-{stop['departure_time']} "
+                f"(hours={stop['place']['operating_hours']}, break={stop['place']['break_time']})"
+            )
+
+
+def test_multiday_uses_custom_start_time_day1_and_1000_from_day2() -> None:
+    resp = client.post(
+        "/api/routes/recommend",
+        json={
+            "region_slug": "seongsu-seoulforest",
+            "transport": "publicTransit",
+            "duration": "oneNightTwoDays",
+            "party_size": "duo",
+            "relationship": "coupleDate",
+            "start_time": "14:30",
+        },
+    )
+    assert resp.status_code == 200
+    days = resp.json()["days"]
+    assert len(days) == 2
+
+    # 1일차: 14:30 오후 출발 (점심 생략)
+    day1 = days[0]
+    assert day1["stops"][0]["arrival_time"] == "14:30"
+    assert all(s["slot_label"] != "점심 식사" for s in day1["stops"])
+
+    # 2일차: 기본 10:00 출발 (점심·저녁 모두 포함)
+    day2 = days[1]
+    assert day2["stops"][0]["arrival_time"] == "10:00"
+    assert any(s["slot_label"] == "점심 식사" for s in day2["stops"])
+    assert any(s["slot_label"] == "저녁 식사" for s in day2["stops"])
+
+
+def test_operating_hours_and_break_time_respected_across_all_pilot_regions() -> None:
+    """브레이크 타임(15:00-17:30 등)과 영업시간이 변경된 출발 시각 타임라인과 정확히 맞물리는지 검증."""
+    for slug in ("yeonnam-mangwon", "jamsil-songridangil", "seongsu-seoulforest"):
+        for start_time in ("10:00", "14:30", "17:00"):
+            resp = client.post(
+                "/api/routes/recommend",
+                json={
+                    "region_slug": slug,
+                    "transport": "publicTransit",
+                    "duration": "dayTrip",
+                    "party_size": "duo",
+                    "relationship": "coupleDate",
+                    "start_time": start_time,
+                },
+            )
+            assert resp.status_code == 200
+            day = resp.json()["days"][0]
+            for stop in day["stops"]:
+                place_obj = Place.model_validate(stop["place"])
+                arrival = _to_minutes(stop["arrival_time"])
+                assert _is_open_for_visit(place_obj, arrival), (
+                    f"[{slug} start={start_time}] {stop['place']['name']} "
+                    f"scheduled {stop['arrival_time']}-{stop['departure_time']} "
+                    f"violates hours={stop['place']['operating_hours']} break={stop['place']['break_time']}"
+                )

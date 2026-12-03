@@ -46,8 +46,12 @@ MAX_CAR_PARKING_WALK_MIN = 3        # 자동차 주차장 도보 3분 이내
 MAX_WALKING_LEG_KM = 1.40           # 도보 전용 연속 구간 최대 1.4km
 MAX_WALKING_LEG_MIN = 20            # 도보 전용 연속 구간 최대 20분
 
-DAY_CAPACITY_MINUTES = 720          # 10:00 ~ 22:00
-MAX_SLACK_MINUTES = 240
+DEFAULT_NEXT_DAY_START_MINUTES = 10 * 60   # 다일 여행 2일차 이후 기본 시작 시각 (10:00)
+AFTERNOON_START_MINUTES = 14 * 60          # 14:00 이후: 점심 필수 제약 생략, 오후 관광·카페·저녁 흐름
+EVENING_START_MINUTES = 17 * 60            # 17:00 이후: 저녁 식사 및 야간·카페 중심 가벼운 코스
+DAY_END_LIMIT_MINUTES = 23 * 60 + 30       # 23:30 당일 종료 상한
+DAY_CAPACITY_MINUTES = 720                 # 10:00 ~ 22:00 기준 호환 상수
+MAX_SLACK_MINUTES = 300
 
 DURATION_TO_DAYS: dict[TripDuration, int] = {
     "dayTrip": 1,
@@ -133,7 +137,7 @@ def format_minutes(total_minutes: int) -> str:
 
 
 def _region_display_name(region_slug: str) -> str:
-    region = get_region_by_slug(region_slug)
+    region = get_region_by_slug(region_slug, include_inactive=True)
     if region is not None:
         return region.name
     return "서촌·부암동"
@@ -149,19 +153,80 @@ def _filter_by_transport(places: list[Place], transport: TransportMode) -> list[
     return list(places)
 
 
-def _parse_operating_window_minutes(operating_hours: str) -> tuple[int, int]:
-    """'HH:MM-HH:MM' 문자열을 (오픈 분, 마감 분) 튜플로 변환합니다."""
+def _parse_time_range_minutes(time_range: str | None) -> tuple[int, int] | None:
+    """'HH:MM-HH:MM' 문자열을 (시작 분, 종료 분) 튜플로 변환합니다. 유효하지 않으면 None."""
+    if not time_range or "-" not in time_range:
+        return None
     try:
-        open_str, close_str = operating_hours.split("-", 1)
+        open_str, close_str = time_range.split("-", 1)
         o_h, o_m = open_str.strip().split(":")
         c_h, c_m = close_str.strip().split(":")
         open_min = int(o_h) * 60 + int(o_m)
         close_min = int(c_h) * 60 + int(c_m)
+        if not (0 <= open_min <= 24 * 60 and 0 <= close_min <= 24 * 60):
+            return None
         if close_min <= open_min:
             close_min = 24 * 60
         return open_min, close_min
     except ValueError:
-        return 0, 24 * 60
+        return None
+
+
+def _parse_operating_window_minutes(operating_hours: str) -> tuple[int, int]:
+    """'HH:MM-HH:MM' 문자열을 (오픈 분, 마감 분) 튜플로 변환합니다."""
+    parsed = _parse_time_range_minutes(operating_hours)
+    return parsed if parsed is not None else (0, 24 * 60)
+
+
+def _parse_break_window_minutes(break_time: str | None) -> tuple[int, int] | None:
+    """'15:00-17:00' 같은 브레이크 타임 문자열을 (시작 분, 종료 분) 튜플로 변환합니다."""
+    parsed = _parse_time_range_minutes(break_time)
+    if parsed is None or parsed[1] <= parsed[0]:
+        return None
+    return parsed
+
+
+def _is_open_for_visit(place: Place, arrival_min: int) -> bool:
+    """특정 도착 시각에 체류시간 동안 영업시간을 충족하고 브레이크 타임과 겹치지 않는지 판별합니다."""
+    open_min, close_min = _parse_operating_window_minutes(place.operating_hours)
+    departure_min = arrival_min + place.stay_minutes
+    if arrival_min < open_min or departure_min > close_min:
+        return False
+    brk = _parse_break_window_minutes(place.break_time)
+    if brk is not None:
+        brk_start, brk_end = brk
+        if arrival_min < brk_end and departure_min > brk_start:
+            return False
+    return True
+
+
+def _can_visit_within_window(place: Place, window_start: int, window_end: int) -> bool:
+    """주어진 [window_start, window_end] 도착 범위 안에 영업시간·브레이크타임을 지키는 시각이 존재하는지 확인합니다."""
+    open_min, close_min = _parse_operating_window_minutes(place.operating_hours)
+    lo = max(window_start, open_min)
+    hi = min(window_end, close_min - place.stay_minutes)
+    if lo > hi:
+        return False
+    brk = _parse_break_window_minutes(place.break_time)
+    if brk is None:
+        return True
+    brk_start, brk_end = brk
+    can_before = lo <= min(hi, brk_start - place.stay_minutes)
+    can_after = max(lo, brk_end) <= hi
+    return can_before or can_after
+
+
+def _adjust_arrival_for_hours_and_break(arrival_min: int, place: Place) -> int:
+    """도착 시각이 영업 시작 전이거나 브레이크 타임과 겹치면 가능한 가장 빠른 시각으로 보정합니다."""
+    open_min, close_min = _parse_operating_window_minutes(place.operating_hours)
+    adjusted = max(arrival_min, open_min)
+    brk = _parse_break_window_minutes(place.break_time)
+    if brk is not None:
+        brk_start, brk_end = brk
+        if adjusted < brk_end and (adjusted + place.stay_minutes) > brk_start:
+            if brk_end <= close_min:
+                adjusted = brk_end
+    return adjusted
 
 
 def _pick_mission_prompt(place: Place, seed_offset: int = 0) -> str:
@@ -248,7 +313,13 @@ def _select_day_places(
     exclude_place_ids: set[str] | None = None,
     start_min_of_day: int = 10 * 60,
 ) -> tuple[list[Place], tuple[str, str], str | None, str | None]:
-    """단일 일차에 배치할 장소(5~6개)와 1차→2차 클러스터 앵커 쌍, 점심/저녁 식당 ID를 선별합니다."""
+    """단일 일차에 배치할 장소와 1차→2차 클러스터 앵커 쌍, 점심/저녁 식당 ID를 선별합니다.
+
+    출발 시각(`start_min_of_day`)에 따라 일정을 동적으로 구성합니다:
+    - 08:00~13:59: 점심 + 저녁 포함 풀코스 (최대 6곳)
+    - 14:00~16:59: 점심 필수 제약 생략, 오후 관광·카페·저녁 흐름 (4~5곳)
+    - 17:00~18:00: 저녁 식사 및 야간·카페 중심의 가벼운 코스 (3~4곳)
+    """
     raw_pool = get_places_for_region(region_slug) or PLACES_BY_REGION.get(
         region_slug, PLACES_BY_REGION["seochon-buamdong"]
     )
@@ -259,68 +330,199 @@ def _select_day_places(
             PLACES_BY_REGION["seochon-buamdong"], transport
         )
 
+    is_evening = start_min_of_day >= EVENING_START_MINUTES
+    is_afternoon = AFTERNOON_START_MINUTES <= start_min_of_day < EVENING_START_MINUTES
+    require_lunch = start_min_of_day < AFTERNOON_START_MINUTES
+
+    if is_evening:
+        target_stop_count = 4
+    elif is_afternoon:
+        target_stop_count = 5 if start_min_of_day < 15 * 60 + 30 else 4
+    else:
+        target_stop_count = 6
+
     # 제외 요청 장소는 제약 충족이 가능한 범위에서 우선 제외
     excluded = exclude_place_ids or set()
     filtered_pool = [p for p in base_pool if p.id not in excluded]
-    pool = filtered_pool if len(filtered_pool) >= 5 else base_pool
+    pool = filtered_pool if len(filtered_pool) >= min(5, target_stop_count) else base_pool
+
+    # 출발 시각 이후 영업시간 내 방문 가능한 장소만 우선 필터링 (예: 17:30 출발 시 18:00 마감 박물관 제외)
+    open_after_start = [
+        p for p in pool if _can_visit_within_window(p, start_min_of_day, DAY_END_LIMIT_MINUTES)
+    ]
+    if len(open_after_start) >= 2:
+        pool = open_after_start
 
     rng = random.Random(variation_seed) if variation_seed is not None else None
     jitter_by_id = {p.id: _variation_jitter(p.id, rng) for p in pool}
+    walk_comp_size_by_id: dict[str, int] = (
+        {p.id: len(_walkable_component_from(p, pool)) for p in pool}
+        if transport == "walking"
+        else {}
+    )
 
     def rank_score(place: Place, extra_bonus: float = 0.0) -> float:
         return _affinity_score(place, relationship, party_size, transport) + extra_bonus + jitter_by_id[place.id]
 
-    def morning_open_bonus(place: Place) -> float:
-        open_min, _ = _parse_operating_window_minutes(place.operating_hours)
-        return 0.9 if open_min <= start_min_of_day + 60 else -0.4
+    def walk_connectivity_bonus(place: Place) -> float:
+        if transport != "walking":
+            return 0.0
+        comp_size = walk_comp_size_by_id.get(place.id, 0)
+        return 3.0 if comp_size >= min(4, target_stop_count) else -3.0
 
-    # 1차(오전 명소) → 2차(같은 클러스터 350m 이내 점심 식당 또는 인접 명소) 앵커 쌍 후보 수집
+    def start_open_bonus(place: Place) -> float:
+        base = walk_connectivity_bonus(place)
+        if _is_open_for_visit(place, start_min_of_day):
+            return base + 2.6
+        if _can_visit_within_window(place, start_min_of_day, start_min_of_day + 30):
+            return base + 0.6
+        return base - 4.0
+
     attractions = [p for p in pool if p.category == "attraction"]
-    lunch_restaurants = [p for p in pool if p.category == "restaurant" and p.meal_slot in ("lunch", "both")]
+    cafes = [p for p in pool if p.category == "cafe"]
+    lunch_restaurants = [
+        p
+        for p in pool
+        if p.category == "restaurant"
+        and p.meal_slot in ("lunch", "both")
+        and _can_visit_within_window(
+            p,
+            max(start_min_of_day, 11 * 60 + 30),
+            min(14 * 60 + 30, max(13 * 60 + 15, start_min_of_day + 75)),
+        )
+    ]
+    if not lunch_restaurants:
+        lunch_restaurants = [
+            p for p in pool if p.category == "restaurant" and p.meal_slot in ("lunch", "both")
+        ]
 
-    # 우선순위 1: 오전 명소 -> 같은 클러스터 <= 350m 점심 식당 쌍 모두 수집 후 점수로 선택
-    primary_pairs: list[tuple[float, Place, Place]] = []
-    for attr in attractions:
-        for rest in lunch_restaurants:
-            if _is_valid_first_pair(attr, rest):
-                pair_score = (
-                    rank_score(attr, morning_open_bonus(attr))
-                    + rank_score(rest, 1.0 if rest.meal_slot == "lunch" else 0.0)
-                )
-                primary_pairs.append((pair_score, attr, rest))
+    dinner_window_start = start_min_of_day if is_evening else max(start_min_of_day + 60, 17 * 60 + 15)
+    dinner_window_end = 20 * 60 + 30 if is_evening else (20 * 60 if is_afternoon else 19 * 60 + 30)
+    dinner_restaurants = [
+        p
+        for p in pool
+        if p.category == "restaurant"
+        and p.meal_slot in ("dinner", "both")
+        and _can_visit_within_window(p, dinner_window_start, dinner_window_end)
+    ]
+    if not dinner_restaurants:
+        dinner_restaurants = [
+            p for p in pool if p.category == "restaurant" and p.meal_slot in ("dinner", "both")
+        ]
 
-    anchor_pair: tuple[Place, Place] | None = None
-    if primary_pairs:
-        primary_pairs.sort(key=lambda item: (-item[0], item[1].lat, item[2].lat))
-        if variation_seed is not None and len(primary_pairs) > 1:
-            # 상위 다양성 후보군에서 시드별 앵커 분산
-            top_window = primary_pairs[: min(len(primary_pairs), 4)]
+    def _pick_from_scored_pairs(
+        pairs: list[tuple[float, Place, Place]],
+        window_size: int = 4,
+    ) -> tuple[Place, Place] | None:
+        if not pairs:
+            return None
+        pairs.sort(key=lambda item: (-item[0], item[1].lat, item[2].lat))
+        if variation_seed is not None and len(pairs) > 1:
+            top_window = pairs[: min(len(pairs), window_size)]
             chosen_tuple = top_window[variation_seed % len(top_window)]
-            anchor_pair = (chosen_tuple[1], chosen_tuple[2])
-        else:
-            anchor_pair = (primary_pairs[0][1], primary_pairs[0][2])
+            return chosen_tuple[1], chosen_tuple[2]
+        return pairs[0][1], pairs[0][2]
 
-    # 우선순위 2: 같은 클러스터 <= 350m 임의의 (명소 -> 다른 장소)
+    # 우선순위 1: 출발 시간대별 최적 1차 → 2차(같은 클러스터 <= 350m) 앵커 쌍 탐색
+    primary_pairs: list[tuple[float, Place, Place]] = []
+    if require_lunch:
+        if start_min_of_day < 9 * 60 + 30:
+            # 이른 아침(08:00~09:29): 점심까지 공백을 줄이기 위해 (명소 -> 인근 명소/카페) 우선
+            morning_seconds = [p for p in pool if p.category in ("attraction", "cafe")]
+            for attr in attractions:
+                for second in morning_seconds:
+                    if _is_valid_first_pair(attr, second):
+                        second_bonus = 0.8 if _is_open_for_visit(second, start_min_of_day + attr.stay_minutes + 5) else -0.5
+                        primary_pairs.append(
+                            (rank_score(attr, start_open_bonus(attr)) + rank_score(second, second_bonus), attr, second)
+                        )
+        elif start_min_of_day >= 12 * 60 + 30:
+            # 정오 이후(12:30~13:59): 브레이크 타임 전 점심 식사 우선 또는 짧은 명소→점심
+            for rest in lunch_restaurants:
+                for second in attractions + cafes:
+                    if _is_valid_first_pair(rest, second):
+                        primary_pairs.append(
+                            (
+                                rank_score(rest, start_open_bonus(rest) + (1.0 if rest.meal_slot == "lunch" else 0.0))
+                                + rank_score(second, 0.5 if second.category == "cafe" else 0.7),
+                                rest,
+                                second,
+                            )
+                        )
+        if not primary_pairs:
+            # 표준 오전 출발(10:00 포함): 오전 명소 -> 같은 클러스터 <= 350m 점심 식당 쌍
+            for attr in attractions:
+                for rest in lunch_restaurants:
+                    if _is_valid_first_pair(attr, rest):
+                        pair_score = (
+                            rank_score(attr, start_open_bonus(attr))
+                            + rank_score(rest, 1.0 if rest.meal_slot == "lunch" else 0.0)
+                        )
+                        primary_pairs.append((pair_score, attr, rest))
+    elif is_afternoon:
+        # 오후 출발(14:00~16:59): 점심 생략 -> 오후 명소 -> 인근 카페 또는 오후 명소 쌍 (식당 브레이크타임 회피)
+        afternoon_seconds = cafes + attractions
+        for attr in attractions:
+            for second in afternoon_seconds:
+                if _is_valid_first_pair(attr, second):
+                    second_arrival_est = start_min_of_day + attr.stay_minutes + 5
+                    open_ok = _is_open_for_visit(second, second_arrival_est)
+                    cat_bonus = 1.1 if second.category == "cafe" else 0.5
+                    pair_score = (
+                        rank_score(attr, start_open_bonus(attr))
+                        + rank_score(second, cat_bonus + (0.8 if open_ok else -0.8))
+                    )
+                    primary_pairs.append((pair_score, attr, second))
+    else:
+        # 저녁 출발(17:00~18:00): 저녁 식사 및 야간·카페 중심 앵커 쌍
+        evening_firsts = [p for p in (dinner_restaurants + attractions) if _is_open_for_visit(p, start_min_of_day)]
+        if not evening_firsts:
+            evening_firsts = dinner_restaurants + attractions
+        evening_seconds = dinner_restaurants + cafes + attractions
+        for first in evening_firsts:
+            for second in evening_seconds:
+                if not _is_valid_first_pair(first, second):
+                    continue
+                if first.category == "restaurant" and second.category == "restaurant":
+                    continue
+                second_arrival_est = start_min_of_day + first.stay_minutes + 5
+                open_ok = _is_open_for_visit(second, second_arrival_est)
+                flow_bonus = 1.4 if (
+                    (first.category == "restaurant" and second.category == "cafe")
+                    or (first.category == "attraction" and second.category == "restaurant")
+                ) else 0.6
+                pair_score = (
+                    rank_score(first, start_open_bonus(first))
+                    + rank_score(second, flow_bonus + (0.8 if open_ok else -0.8))
+                )
+                primary_pairs.append((pair_score, first, second))
+
+    anchor_pair = _pick_from_scored_pairs(primary_pairs, window_size=4)
+
+    # 우선순위 2: 같은 클러스터 <= 350m 임의의 (명소/비식당 -> 다른 장소)
     if anchor_pair is None:
         secondary_pairs: list[tuple[float, Place, Place]] = []
-        for attr in attractions:
+        first_cands = attractions if attractions else pool
+        for first in first_cands:
             for other in pool:
-                if _is_valid_first_pair(attr, other):
-                    secondary_pairs.append((rank_score(attr, morning_open_bonus(attr)) + rank_score(other), attr, other))
-        if secondary_pairs:
-            secondary_pairs.sort(key=lambda item: (-item[0], item[1].lat))
-            pick_idx = (variation_seed % min(len(secondary_pairs), 3)) if variation_seed is not None else 0
-            anchor_pair = (secondary_pairs[pick_idx][1], secondary_pairs[pick_idx][2])
+                if not _is_valid_first_pair(first, other):
+                    continue
+                # 오후 출발 시 브레이크타임 겹치는 식당이 1~2차로 들어오지 않도록 페널티
+                penalty = -2.0 if (is_afternoon and other.category == "restaurant") else 0.0
+                secondary_pairs.append(
+                    (rank_score(first, start_open_bonus(first)) + rank_score(other, penalty), first, other)
+                )
+        anchor_pair = _pick_from_scored_pairs(secondary_pairs, window_size=3)
 
     # 우선순위 3: 같은 클러스터 <= 350m 임의 쌍
     if anchor_pair is None:
+        fallback_cluster_pairs: list[tuple[float, Place, Place]] = []
         for a in pool:
             for b in pool:
                 if _is_valid_first_pair(a, b):
-                    anchor_pair = (a, b)
-                    break
-            if anchor_pair:
-                break
+                    penalty = -2.0 if (is_afternoon and (a.category == "restaurant" or b.category == "restaurant")) else 0.0
+                    fallback_cluster_pairs.append((rank_score(a, start_open_bonus(a)) + rank_score(b, penalty), a, b))
+        anchor_pair = _pick_from_scored_pairs(fallback_cluster_pairs, window_size=3)
 
     # 우선순위 3.5: 신규 DB 권역(300m 격자 경계)에서 클러스터 문자열이 다르더라도 실제 거리 <= 350m인 쌍 우선
     if anchor_pair is None:
@@ -330,14 +532,18 @@ def _select_day_places(
                 if a.id == b.id:
                     continue
                 if haversine_km(a.lat, a.lng, b.lat, b.lng) <= FIRST_TO_SECOND_MAX_KM:
-                    bonus = 1.5 if (a.category == "attraction" and b.category == "restaurant") else (
-                        0.8 if a.category == "attraction" else 0.0
-                    )
-                    close_pairs.append((rank_score(a, morning_open_bonus(a)) + rank_score(b, bonus), a, b))
-        if close_pairs:
-            close_pairs.sort(key=lambda item: (-item[0], item[1].lat, item[2].lat))
-            pick_idx = (variation_seed % min(len(close_pairs), 3)) if variation_seed is not None else 0
-            anchor_pair = (close_pairs[pick_idx][1], close_pairs[pick_idx][2])
+                    if require_lunch:
+                        bonus = 1.5 if (a.category == "attraction" and b.category == "restaurant") else (
+                            0.8 if a.category == "attraction" else 0.0
+                        )
+                    elif is_afternoon:
+                        bonus = 1.2 if (a.category == "attraction" and b.category == "cafe") else (
+                            -1.5 if (a.category == "restaurant" or b.category == "restaurant") else 0.6
+                        )
+                    else:
+                        bonus = 1.2 if (a.category in ("restaurant", "attraction") and b.category in ("cafe", "restaurant")) else 0.4
+                    close_pairs.append((rank_score(a, start_open_bonus(a)) + rank_score(b, bonus), a, b))
+        anchor_pair = _pick_from_scored_pairs(close_pairs, window_size=3)
 
     if anchor_pair is None:
         # 극단적 예외 방어: 가장 가까운 2개 선택
@@ -355,80 +561,117 @@ def _select_day_places(
     chosen: list[Place] = [first_place, second_place]
     chosen_ids: set[str] = {first_place.id, second_place.id}
 
-    # 점심 식당 확정
-    lunch_place: Place | None = second_place if second_place.category == "restaurant" else None
-    if lunch_place is None:
-        avail_lunch = [
+    # 점심 식당 확정 (14:00 이후 출발 시 점심 필수 제약 생략)
+    lunch_place: Place | None = None
+    if require_lunch:
+        if first_place.category == "restaurant" and first_place.meal_slot in ("lunch", "both"):
+            lunch_place = first_place
+        elif second_place.category == "restaurant" and second_place.meal_slot in ("lunch", "both"):
+            lunch_place = second_place
+        else:
+            avail_lunch = [
+                p for p in effective_pool
+                if p.id not in chosen_ids and p.category == "restaurant" and p.meal_slot in ("lunch", "both")
+            ]
+            if avail_lunch:
+                avail_lunch.sort(
+                    key=lambda p: (
+                        0 if _can_visit_within_window(p, max(start_min_of_day, 11 * 60 + 30), 14 * 60 + 30) else 1,
+                        -rank_score(p, 1.0 if p.meal_slot == "lunch" else 0.0),
+                        haversine_km(second_place.lat, second_place.lng, p.lat, p.lng),
+                    )
+                )
+                lunch_place = avail_lunch[0]
+                chosen.append(lunch_place)
+                chosen_ids.add(lunch_place.id)
+
+    # 저녁 식당 확정 (점심과 다른 식당, 브레이크타임 종료 후 저녁 시간대 영업 가능 식당 우선)
+    dinner_place: Place | None = None
+    if not require_lunch:
+        if first_place.category == "restaurant":
+            dinner_place = first_place
+        elif second_place.category == "restaurant":
+            dinner_place = second_place
+
+    if dinner_place is None:
+        avail_dinner = [
             p for p in effective_pool
-            if p.id not in chosen_ids and p.category == "restaurant" and p.meal_slot in ("lunch", "both")
+            if p.id not in chosen_ids and p.category == "restaurant" and p.meal_slot in ("dinner", "both")
         ]
-        if avail_lunch:
-            avail_lunch.sort(
+        if avail_dinner:
+            avail_dinner.sort(
                 key=lambda p: (
-                    -rank_score(p, 1.0 if p.meal_slot == "lunch" else 0.0),
+                    0 if _can_visit_within_window(p, dinner_window_start, dinner_window_end) else 1,
+                    -rank_score(p, 1.2 if p.meal_slot == "dinner" else 0.0),
+                    -p.lat,
+                )
+            )
+            dinner_place = avail_dinner[0]
+            chosen.append(dinner_place)
+            chosen_ids.add(dinner_place.id)
+
+    # 카페 1곳 확정 (앵커에 이미 카페가 포함된 경우 중복 추가 방지)
+    if not any(p.category == "cafe" for p in chosen):
+        avail_cafes = [p for p in effective_pool if p.id not in chosen_ids and p.category == "cafe"]
+        if avail_cafes:
+            cafe_win_end = 22 * 60 + 30 if is_evening else 18 * 60
+            avail_cafes.sort(
+                key=lambda p: (
+                    0 if (transport != "walking" or _is_walkable_leg(second_place, p)) else 1,
+                    0 if _can_visit_within_window(p, start_min_of_day, cafe_win_end) else 1,
+                    -rank_score(p),
                     haversine_km(second_place.lat, second_place.lng, p.lat, p.lng),
                 )
             )
-            lunch_place = avail_lunch[0]
-            chosen.append(lunch_place)
-            chosen_ids.add(lunch_place.id)
+            chosen.append(avail_cafes[0])
+            chosen_ids.add(avail_cafes[0].id)
 
-    # 저녁 식당 확정 (점심과 다른 식당)
-    avail_dinner = [
-        p for p in effective_pool
-        if p.id not in chosen_ids and p.category == "restaurant" and p.meal_slot in ("dinner", "both")
-    ]
-    dinner_place: Place | None = None
-    if avail_dinner:
-        avail_dinner.sort(
-            key=lambda p: (
-                -rank_score(p, 1.2 if p.meal_slot == "dinner" else 0.0),
-                -p.lat,
-            )
-        )
-        dinner_place = avail_dinner[0]
-        chosen.append(dinner_place)
-        chosen_ids.add(dinner_place.id)
-
-    # 카페 1곳 확정
-    avail_cafes = [p for p in effective_pool if p.id not in chosen_ids and p.category == "cafe"]
-    if avail_cafes:
-        avail_cafes.sort(
-            key=lambda p: (
-                -rank_score(p),
-                haversine_km(second_place.lat, second_place.lng, p.lat, p.lng),
-            )
-        )
-        chosen.append(avail_cafes[0])
-        chosen_ids.add(avail_cafes[0].id)
-
-    # 남은 명소 채우기 (최대 총 6개, 도보 연결성이 적은 지역은 가능한 최대치)
+    # 남은 명소 채우기 (출발 시각별 목표 스팟 수 target_stop_count 준수)
     avail_attractions = [
         p for p in effective_pool
         if p.id not in chosen_ids and p.category == "attraction"
     ]
-    avail_attractions.sort(
-        key=lambda p: (
-            -rank_score(p),
-            haversine_km(first_place.lat, first_place.lng, p.lat, p.lng),
+    if is_evening:
+        # 17:00 이후 출발은 이미 배치된 스팟(저녁·카페 등) 이후에도 개방 중인 야간 명소만 추가
+        est_elapsed = sum(p.stay_minutes + 10 for p in chosen)
+        avail_attractions = [
+            p for p in avail_attractions
+            if _can_visit_within_window(p, start_min_of_day + est_elapsed, 22 * 60 + 30)
+        ]
+    elif is_afternoon:
+        avail_attractions = [
+            p for p in avail_attractions
+            if _can_visit_within_window(p, start_min_of_day, 18 * 60 + 30)
+        ] or avail_attractions
+
+    dinner_id_for_walk = dinner_place.id if dinner_place else None
+    while len(chosen) < target_stop_count and avail_attractions:
+        non_dinner_chosen = [c for c in chosen if c.id != dinner_id_for_walk] or chosen
+        avail_attractions.sort(
+            key=lambda p: (
+                0 if (transport != "walking" or any(_is_walkable_leg(c, p) for c in non_dinner_chosen)) else 1,
+                -rank_score(p),
+                haversine_km(first_place.lat, first_place.lng, p.lat, p.lng),
+            )
         )
-    )
-    for attr in avail_attractions:
-        if len(chosen) >= 6:
-            break
+        attr = avail_attractions.pop(0)
+        if is_evening:
+            est_elapsed = sum(p.stay_minutes + 10 for p in chosen)
+            if not _can_visit_within_window(attr, start_min_of_day + est_elapsed, 22 * 60 + 30):
+                continue
         chosen.append(attr)
         chosen_ids.add(attr.id)
 
-    # 도보 전용인데 선택된 6개 중 일부가 점심/저녁으로 바로 이어질 수 없도록 고립된 경우,
-    # 중간 브릿지 장소가 있으면 포함하거나 고립되지 않게 유효 서브셋 정리
+    # 도보 전용인데 선택된 스팟 중 일부가 고립된 경우 유효 서브셋 정리
     if transport == "walking":
         chosen = _prune_to_walkable_subset(chosen, first_place.id, second_place.id, effective_pool)
 
+    chosen_id_set = {p.id for p in chosen}
     return (
         chosen,
         (first_place.id, second_place.id),
-        lunch_place.id if lunch_place and lunch_place.id in {p.id for p in chosen} else None,
-        dinner_place.id if dinner_place and dinner_place.id in {p.id for p in chosen} else None,
+        lunch_place.id if lunch_place and lunch_place.id in chosen_id_set else None,
+        dinner_place.id if dinner_place and dinner_place.id in chosen_id_set else None,
     )
 
 
@@ -608,7 +851,7 @@ def _solve_day_with_ortools(
             "TransitHops",
         )
 
-    # 4. 시간 창 제약: 점심(11:30~13:15), 저녁(17:15~19:30)
+    # 4. 동적 시간 창 제약: 출발 시각 + 영업시간(operating_hours) + 브레이크타임(break_time) + 식사 시간대
     def time_callback(from_index: int, to_index: int) -> int:
         from_node = manager.IndexToNode(from_index)
         to_node = manager.IndexToNode(to_index)
@@ -616,33 +859,90 @@ def _solve_day_with_ortools(
             return 0
         return places[from_node - 1].stay_minutes + travel_matrix[from_node][to_node]
 
+    day_capacity = max(300, DAY_END_LIMIT_MINUTES - start_min_of_day)
     transit_time_idx = routing.RegisterTransitCallback(time_callback)
     routing.AddDimension(
         transit_time_idx,
         MAX_SLACK_MINUTES,
-        DAY_CAPACITY_MINUTES,
+        day_capacity,
         True,
         "Time",
     )
     time_dimension = routing.GetDimensionOrDie("Time")
 
-    lunch_start = max(30, (11 * 60 + 30) - start_min_of_day)
-    lunch_end = max(lunch_start + 60, (13 * 60 + 15) - start_min_of_day)
-    dinner_start = max(lunch_end + 120, (17 * 60 + 15) - start_min_of_day)
-    dinner_end = max(dinner_start + 90, (19 * 60 + 30) - start_min_of_day)
+    is_evening = start_min_of_day >= EVENING_START_MINUTES
+    is_afternoon = AFTERNOON_START_MINUTES <= start_min_of_day < EVENING_START_MINUTES
+
+    lunch_start_abs = max(start_min_of_day, 11 * 60 + 30)
+    lunch_end_abs = min(14 * 60 + 30, max(13 * 60 + 15, start_min_of_day + 75))
+
+    if is_evening:
+        dinner_start_abs = start_min_of_day
+        dinner_end_abs = 20 * 60 + 30
+    elif is_afternoon:
+        dinner_start_abs = max(start_min_of_day + 60, 17 * 60 + 15)
+        dinner_end_abs = max(dinner_start_abs + 90, 20 * 60)
+    else:
+        dinner_start_abs = max(lunch_end_abs + 120, 17 * 60 + 15)
+        dinner_end_abs = max(dinner_start_abs + 90, 19 * 60 + 30)
 
     for idx, place in enumerate(places, start=1):
         routing_index = manager.NodeToIndex(idx)
+        open_min, close_min = _parse_operating_window_minutes(place.operating_hours)
+        brk = _parse_break_window_minutes(place.break_time)
+
+        phys_lo = max(start_min_of_day, open_min)
+        phys_hi = min(DAY_END_LIMIT_MINUTES, max(phys_lo, close_min - place.stay_minutes))
+
         if place.id == lunch_id:
-            time_dimension.CumulVar(routing_index).SetRange(lunch_start, lunch_end)
+            pref_lo, pref_hi = lunch_start_abs, lunch_end_abs
+            if brk is not None and (brk[0] - place.stay_minutes) >= pref_lo:
+                pref_hi = min(pref_hi, brk[0] - place.stay_minutes)
         elif place.id == dinner_id:
-            time_dimension.CumulVar(routing_index).SetRange(dinner_start, dinner_end)
+            pref_lo, pref_hi = dinner_start_abs, dinner_end_abs
+            if brk is not None:
+                pref_lo = max(pref_lo, brk[1])
         elif place.category == "cafe" and place.id not in anchor_pair_ids:
-            cafe_start = max(60, (13 * 60) - start_min_of_day)
-            cafe_end = max(cafe_start + 120, (17 * 60 + 15) - start_min_of_day)
-            time_dimension.CumulVar(routing_index).SetRange(cafe_start, cafe_end)
+            if is_evening:
+                pref_lo, pref_hi = start_min_of_day, 22 * 60 + 30
+            elif is_afternoon:
+                pref_lo, pref_hi = start_min_of_day, max(dinner_start_abs, dinner_end_abs - 45)
+            else:
+                pref_lo = max(start_min_of_day + 60, 13 * 60)
+                pref_hi = max(pref_lo + 120, 17 * 60 + 15)
         else:
-            time_dimension.CumulVar(routing_index).SetRange(0, dinner_start)
+            if is_evening:
+                pref_lo, pref_hi = start_min_of_day, 22 * 60 + 30
+            elif place.id == anchor_pair_ids[0]:
+                # 1차 장소는 전달받은 start_time 직후 출발하도록 상한을 좁혀 타임라인 밀착 반영
+                first_slack = 45 if is_afternoon else 60
+                pref_lo = start_min_of_day
+                pref_hi = min(start_min_of_day + first_slack, dinner_end_abs)
+            elif is_afternoon:
+                pref_lo, pref_hi = start_min_of_day, max(dinner_start_abs, dinner_end_abs - 30)
+            else:
+                pref_lo, pref_hi = start_min_of_day, dinner_start_abs
+
+        lo_abs = max(pref_lo, phys_lo)
+        hi_abs = min(pref_hi, phys_hi)
+        if lo_abs > hi_abs:
+            # 선호 창과 영업시간 교집합이 비면 영업시간·브레이크타임(저녁)을 우선 보존
+            lo_abs = phys_lo
+            if place.id == dinner_id and brk is not None:
+                lo_abs = max(lo_abs, brk[1])
+            hi_abs = max(lo_abs, phys_hi)
+
+        lo_off = max(0, lo_abs - start_min_of_day)
+        hi_off = min(day_capacity, max(lo_off, hi_abs - start_min_of_day))
+        cumul_var = time_dimension.CumulVar(routing_index)
+        cumul_var.SetRange(lo_off, hi_off)
+
+        # 브레이크 타임 구간과 체류시간이 겹치는 도착 오프셋 도메인 제외
+        if brk is not None:
+            forb_lo = max(0, (brk[0] - place.stay_minutes + 1) - start_min_of_day)
+            forb_hi = min(day_capacity, (brk[1] - 1) - start_min_of_day)
+            if forb_lo <= forb_hi and (lo_off < forb_lo or hi_off > forb_hi):
+                cumul_var.RemoveInterval(forb_lo, forb_hi)
 
     time_dimension.SetSpanCostCoefficientForAllVehicles(1)
 
@@ -760,16 +1060,25 @@ def _build_sequential_schedule(
 ) -> list[tuple[Place, int]]:
     scheduled: list[tuple[Place, int]] = []
     current_time = start_min_of_day
+    is_afternoon_or_later = start_min_of_day >= AFTERNOON_START_MINUTES
+    is_evening = start_min_of_day >= EVENING_START_MINUTES
 
     for idx, place in enumerate(ordered_places):
         if idx > 0:
             _, travel, _ = segment_travel_info(ordered_places[idx - 1], place, transport, idx)
             current_time += travel
 
-        if place.id == lunch_id or (lunch_id is None and place.category == "restaurant" and idx <= len(ordered_places) // 2):
+        if place.id == dinner_id or (
+            dinner_id is None and place.category == "restaurant" and (is_afternoon_or_later or idx > len(ordered_places) // 2)
+        ):
+            min_dinner = start_min_of_day if is_evening else (17 * 60 + 15)
+            current_time = max(current_time, min_dinner)
+        elif not is_afternoon_or_later and (
+            place.id == lunch_id or (lunch_id is None and place.category == "restaurant" and idx <= len(ordered_places) // 2)
+        ):
             current_time = max(current_time, 11 * 60 + 45)
-        elif place.id == dinner_id or (dinner_id is None and place.category == "restaurant" and idx > len(ordered_places) // 2):
-            current_time = max(current_time, 17 * 60 + 30)
+
+        current_time = _adjust_arrival_for_hours_and_break(current_time, place)
 
         scheduled.append((place, current_time))
         current_time += place.stay_minutes
@@ -845,14 +1154,17 @@ def _assemble_day_route(
 
 
 def _regions_for_multiday(start_region_slug: str, day_count: int) -> list[str]:
-    """1일차는 선택 권역, 2일차~N일차는 카탈로그 내 겹치지 않는 다른 권역을 순차 배정합니다."""
+    """1일차는 선택 권역, 2일차~N일차는 활성 카탈로그 내 겹치지 않는 다른 권역을 순차 배정합니다."""
     available_slugs = get_ordered_region_slugs() or list(REGION_ORDER)
     if start_region_slug not in available_slugs:
-        start_region_slug = "seochon-buamdong"
+        if get_places_for_region(start_region_slug):
+            available_slugs = [start_region_slug] + [s for s in available_slugs if s != start_region_slug]
+        else:
+            start_region_slug = "seochon-buamdong"
     if day_count <= 1:
         return [start_region_slug]
 
-    # 2일차 이후 자동 배정은 최소 2곳 이상 장소를 보유한 권역을 우선 후보로 사용
+    # 2일차 이후 자동 배정은 최소 2곳 이상 장소를 보유한 활성 권역을 우선 후보로 사용
     viable_slugs = [
         slug
         for slug in available_slugs
@@ -867,14 +1179,16 @@ def _regions_for_multiday(start_region_slug: str, day_count: int) -> list[str]:
 
 
 def recommend_route(req: RouteRecommendRequest) -> RouteRecommendResponse:
-    """여행 기간(1~5일)에 맞춰 일차별 서울·경기 및 DB 등록 권역 OR-Tools 최적 동선을 생성합니다."""
-    start_min = parse_start_minutes(req.start_time)
+    """여행 기간(1~5일)과 출발 시각(`start_time`)에 맞춰 일차별 OR-Tools 최적 동선을 생성합니다."""
+    first_day_start_min = parse_start_minutes(req.start_time)
     total_days = DURATION_TO_DAYS.get(req.duration, 1)
     day_regions = _regions_for_multiday(req.region_slug, total_days)
     exclude_set = set(req.exclude_place_ids)
 
     day_routes: list[DayRoute] = []
     for day_idx, region_slug in enumerate(day_regions, start=1):
+        # 1일차는 사용자 지정 start_time 반영, 2일차 이후는 기본 10:00 시작
+        day_start_min = first_day_start_min if day_idx == 1 else DEFAULT_NEXT_DAY_START_MINUTES
         day_seed = (req.variation_seed + (day_idx - 1) * 13) if req.variation_seed is not None else None
         selected_places, anchor_pair_ids, lunch_id, dinner_id = _select_day_places(
             region_slug=region_slug,
@@ -883,7 +1197,7 @@ def recommend_route(req: RouteRecommendRequest) -> RouteRecommendResponse:
             party_size=req.party_size,
             variation_seed=day_seed,
             exclude_place_ids=exclude_set,
-            start_min_of_day=start_min,
+            start_min_of_day=day_start_min,
         )
         scheduled, solver_status = _solve_day_with_ortools(
             places=selected_places,
@@ -891,7 +1205,7 @@ def recommend_route(req: RouteRecommendRequest) -> RouteRecommendResponse:
             lunch_id=lunch_id,
             dinner_id=dinner_id,
             transport=req.transport,
-            start_min_of_day=start_min,
+            start_min_of_day=day_start_min,
         )
         day_routes.append(
             _assemble_day_route(
@@ -919,7 +1233,11 @@ def recommend_route(req: RouteRecommendRequest) -> RouteRecommendResponse:
     if total_days > 1:
         names = " → ".join(d.region_name for d in day_routes)
         cities = {
-            (get_region_by_slug(d.region_slug).city if get_region_by_slug(d.region_slug) else "서울특별시")
+            (
+                get_region_by_slug(d.region_slug, include_inactive=True).city
+                if get_region_by_slug(d.region_slug, include_inactive=True)
+                else "서울특별시"
+            )
             for d in day_routes
         }
         area_label = "서울 인기 권역" if cities == {"서울특별시"} else "인기 여행 권역"
@@ -1065,11 +1383,15 @@ def swap_place_in_route(req: RouteSwapRequest) -> RouteSwapResponse:
     updated_places = list(current_places)
     updated_places[req.target_index] = best_replacement
 
-    restaurant_ids = [p.id for p in updated_places if p.category == "restaurant"]
-    lunch_id = restaurant_ids[0] if len(restaurant_ids) >= 1 else None
-    dinner_id = restaurant_ids[-1] if len(restaurant_ids) >= 2 else None
-
     start_min = parse_start_minutes(req.start_time)
+    restaurant_ids = [p.id for p in updated_places if p.category == "restaurant"]
+    if start_min >= AFTERNOON_START_MINUTES:
+        lunch_id = None
+        dinner_id = restaurant_ids[-1] if restaurant_ids else None
+    else:
+        lunch_id = restaurant_ids[0] if len(restaurant_ids) >= 1 else None
+        dinner_id = restaurant_ids[-1] if len(restaurant_ids) >= 2 else None
+
     scheduled = _build_sequential_schedule(
         ordered_places=updated_places,
         transport=req.transport,

@@ -41,6 +41,10 @@ logger = logging.getLogger("travel_mission.place_catalog")
 
 CACHE_TTL_SECONDS = 60.0
 MIN_DB_PLACES_WITHOUT_FALLBACK = 5
+# 신규 TourAPI 확장 권역 활성 노출 최소 밀도 기준 (미완성 권역 노출 차단)
+MIN_DYNAMIC_REGION_TOTAL_PLACES = 8
+MIN_DYNAMIC_REGION_ATTRACTIONS = 3
+MIN_DYNAMIC_REGION_RESTAURANTS = 1
 SUPABASE_FETCH_TIMEOUT_SECONDS = 3.0
 SUPABASE_FETCH_PAGE_SIZE = 1000
 SUPABASE_FETCH_MAX_PAGES = 20
@@ -88,7 +92,7 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "theme": "lakeSapphire",
         "tagline": "세련된 문화 공간과 트렌디한 미식이 어우러진 도심 산책",
         "tags": ["강남", "압구정", "가로수길", "도심문화"],
-        "aliases": ("강남", "강남구", "압구정", "신사", "가로수길", "논현", "청담", "코엑스", "삼성동"),
+        "aliases": ("서울 강남", "강남", "강남구", "압구정", "신사", "가로수길", "논현", "청담", "코엑스", "삼성동"),
     },
     "seoul-yongsan": {
         "name": "용산·이태원",
@@ -97,7 +101,7 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "theme": "forestEmerald",
         "tagline": "국립박물관 정원과 남산 자락 감성 골목 탐험",
         "tags": ["용산", "이태원", "국립중앙박물관", "해방촌"],
-        "aliases": ("용산", "용산구", "이태원", "한남동", "해방촌", "경리단길", "국립중앙박물관", "용리단길"),
+        "aliases": ("서울 용산", "용산", "용산구", "이태원", "한남동", "해방촌", "경리단길", "국립중앙박물관", "용리단길"),
     },
     "seoul-gwanak": {
         "name": "관악·샤로수길",
@@ -331,7 +335,7 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "theme": "forestEmerald",
         "tagline": "북한강 숲길과 정원에서 만나는 자연 리프레시",
         "tags": ["가평", "자라섬", "수목원", "자연힐링"],
-        "aliases": ("가평", "가평군", "자라섬", "남이섬", "아침고요수목원", "청평", "쁘띠프랑스"),
+        "aliases": ("경기 가평", "가평", "가평군", "자라섬", "남이섬", "아침고요수목원", "청평", "쁘띠프랑스"),
     },
     "gyeonggi-goyang": {
         "name": "고양 일산호수·행주",
@@ -340,7 +344,7 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "theme": "lakeSapphire",
         "tagline": "일산호수공원 산책과 행주산성 한강 뷰 드라이브",
         "tags": ["고양", "일산", "호수공원", "행주산성"],
-        "aliases": ("고양", "고양시", "일산", "일산호수공원", "행주산성", "킨텍스", "화정"),
+        "aliases": ("경기 고양", "고양", "고양시", "일산", "일산호수공원", "행주산성", "킨텍스", "화정"),
     },
     "gyeonggi-gwacheon": {
         "name": "과천 대공원·미술관",
@@ -439,7 +443,7 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "theme": "hanokIndigo",
         "tagline": "유네스코 성곽길과 행궁동 감성 카페 투어",
         "tags": ["수원화성", "행리단길", "성곽산책", "한옥카페"],
-        "aliases": ("수원", "수원시", "화성행궁", "행궁동", "행리단길", "팔달문", "광교호수공원"),
+        "aliases": ("경기 수원", "수원", "수원시", "화성행궁", "행궁동", "행리단길", "팔달문", "광교호수공원"),
     },
     "gyeonggi-siheung": {
         "name": "시흥 오이도·갯골생태",
@@ -493,7 +497,7 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "theme": "forestEmerald",
         "tagline": "남한강·북한강이 만나는 두물머리 물안개와 감성 카페 코스",
         "tags": ["양평", "두물머리", "세미원", "리버뷰"],
-        "aliases": ("양평", "양평군", "두물머리", "세미원", "용문산", "서종", "양수리"),
+        "aliases": ("경기 양평", "양평", "양평군", "두물머리", "세미원", "용문산", "서종", "양수리"),
     },
     "gyeonggi-yeoju": {
         "name": "여주 신륵사·남한강",
@@ -529,7 +533,7 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "theme": "retroAmber",
         "tagline": "한국민속촌·에버랜드와 보정동 카페거리 감성 나들이",
         "tags": ["용인", "한국민속촌", "에버랜드", "보정동카페거리"],
-        "aliases": ("용인", "용인시", "민속촌", "한국민속촌", "에버랜드", "보정동", "수지", "기흥", "호암미술관"),
+        "aliases": ("경기 용인", "용인", "용인시", "민속촌", "한국민속촌", "에버랜드", "보정동", "수지", "기흥", "호암미술관"),
     },
     "gyeonggi-uiwang": {
         "name": "의왕 백운호수·왕송호수",
@@ -565,7 +569,7 @@ DYNAMIC_REGION_DISPLAY: dict[str, dict[str, Any]] = {
         "theme": "forestEmerald",
         "tagline": "건축 예술과 북카페가 숨 쉬는 감성 드라이브",
         "tags": ["헤이리", "출판도시", "북카페", "드라이브"],
-        "aliases": ("파주", "파주시", "헤이리", "출판도시", "임진각", "마장호수", "벽초지수목원", "프로방스"),
+        "aliases": ("경기 파주", "파주", "파주시", "헤이리", "출판도시", "임진각", "마장호수", "벽초지수목원", "프로방스"),
     },
     "gyeonggi-pyeongtaek": {
         "name": "평택 평택호·배다리공원",
@@ -663,6 +667,7 @@ class CatalogSnapshot:
     image_url_by_place_id: dict[str, str] = field(default_factory=dict)
     address_by_place_id: dict[str, str] = field(default_factory=dict)
     regions_by_slug: dict[str, Region] = field(default_factory=dict)
+    all_regions_by_slug: dict[str, Region] = field(default_factory=dict)
     ordered_region_slugs: list[str] = field(default_factory=list)
 
 
@@ -850,11 +855,64 @@ def _row_to_place(row: dict[str, Any]) -> tuple[Place, str | None, str] | None:
         return None
 
 
+def meets_active_region_density(places: list[Place]) -> bool:
+    """신규 TourAPI 확장 권역이 활성 추천 노출 최소 밀도 기준을 충족하는지 판별합니다.
+
+    최소 밀도 기준:
+    - 총 장소 수 >= MIN_DYNAMIC_REGION_TOTAL_PLACES (8곳)
+    - 관광지(attraction) >= MIN_DYNAMIC_REGION_ATTRACTIONS (3곳)
+    - 식당(restaurant) >= MIN_DYNAMIC_REGION_RESTAURANTS (1곳)
+    """
+    if len(places) < MIN_DYNAMIC_REGION_TOTAL_PLACES:
+        return False
+    attraction_count = sum(1 for p in places if p.category == "attraction")
+    restaurant_count = sum(1 for p in places if p.category == "restaurant")
+    return (
+        attraction_count >= MIN_DYNAMIC_REGION_ATTRACTIONS
+        and restaurant_count >= MIN_DYNAMIC_REGION_RESTAURANTS
+    )
+
+
+def _resolve_region_hero_image_url(
+    slug: str,
+    places: list[Place],
+    image_url_by_place_id: dict[str, str],
+) -> str | None:
+    """권역 대표 이미지 URL을 명소 → 카페 → 식당 순으로 선택하고 없으면 기본 TourAPI URL로 폴백합니다."""
+    for category in ("attraction", "cafe", "restaurant"):
+        for place in places:
+            if place.category == category and place.id in image_url_by_place_id:
+                return image_url_by_place_id[place.id]
+    for place in places:
+        if place.id in image_url_by_place_id:
+            return image_url_by_place_id[place.id]
+    card_meta = REGION_CARD_META.get(slug) or DYNAMIC_REGION_DISPLAY.get(slug) or {}
+    default_hero = card_meta.get("default_hero_image_url")
+    return str(default_hero) if default_hero else None
+
+
+def _compact_city_prefix(city: str) -> str:
+    if city.startswith("서울"):
+        return "서울"
+    if city.startswith("경기"):
+        return "경기"
+    if city.startswith("인천"):
+        return "인천"
+    if city.startswith("강원"):
+        return "강원"
+    if city.startswith("부산"):
+        return "부산"
+    if city.startswith("제주"):
+        return "제주"
+    return city[:2] if len(city) >= 2 else city
+
+
 def _synthesize_dynamic_region(
     slug: str,
     region_id: int,
     places: list[Place],
     address_by_place_id: dict[str, str],
+    image_url_by_place_id: dict[str, str],
 ) -> Region:
     """서울 5개 파일럿 외 Supabase `public.places`에 적재된 권역 메타데이터를 생성합니다."""
     meta = DYNAMIC_REGION_DISPLAY.get(slug)
@@ -886,13 +944,20 @@ def _synthesize_dynamic_region(
             if districts and len(districts[0].split()) >= 2
             else pretty
         )
-        name = district_label
+        short_district = (
+            district_label[:-1]
+            if len(district_label) >= 3 and district_label.endswith(("시", "군", "구"))
+            else district_label
+        )
+        name = f"{_compact_city_prefix(city)} {short_district}" if districts else pretty
         name_en = pretty
         summary = f"{name} 일대의 명소·카페·맛집을 연결하는 로컬 미션 여행 권역"
-        tags = [name, "로컬탐방", "포토미션", "카페투어", "맛집"]
+        tags = [name, short_district, "로컬탐방", "포토미션", "맛집"]
 
     if not districts:
         districts = [city]
+
+    hero_image_url = _resolve_region_hero_image_url(slug, places, image_url_by_place_id)
 
     return Region(
         id=region_id,
@@ -905,6 +970,7 @@ def _synthesize_dynamic_region(
         tags=tags,
         center=Coordinates(lat=avg_lat, lng=avg_lng),
         is_pilot=False,
+        hero_image_url=hero_image_url,
     )
 
 
@@ -935,9 +1001,10 @@ def _build_catalog_snapshot() -> CatalogSnapshot:
     places_by_id: dict[str, Place] = {}
     source_by_region: dict[str, str] = {}
     regions_by_slug: dict[str, Region] = {}
+    all_regions_by_slug: dict[str, Region] = {}
     ordered_slugs: list[str] = []
 
-    # 1. 서울 5개 핵심 파일럿 권역: DB 우선 병합 + 부족 시 기존 시드로 자연스럽게 보강/폴백
+    # 1. 서울 5개 핵심 파일럿 권역: 항상 유지하며 DB 우선 병합 + 부족 시 기존 시드로 보강/폴백
     for pilot_region in PILOT_SEOUL_REGIONS:
         slug = pilot_region.slug
         seed_list = list(SEED_PLACES_BY_REGION.get(slug, []))
@@ -980,10 +1047,14 @@ def _build_catalog_snapshot() -> CatalogSnapshot:
         places_by_region[slug] = merged
         for place in merged:
             places_by_id[place.id] = place
-        regions_by_slug[slug] = pilot_region
+
+        hero_image_url = _resolve_region_hero_image_url(slug, merged, image_url_by_place_id)
+        enriched_pilot = pilot_region.model_copy(update={"hero_image_url": hero_image_url})
+        regions_by_slug[slug] = enriched_pilot
+        all_regions_by_slug[slug] = enriched_pilot
         ordered_slugs.append(slug)
 
-    # 2. Supabase `public.places`에만 존재하는 확장 권역(인천·경기·강원·부산 등) 동적 노출
+    # 2. Supabase `public.places`에만 존재하는 확장 권역: 최소 밀도 기준 충족 권역만 활성 노출
     next_region_id = 100
     for slug, db_list in sorted(db_places_by_region.items()):
         if slug in regions_by_slug or not db_list:
@@ -992,12 +1063,27 @@ def _build_catalog_snapshot() -> CatalogSnapshot:
         for place in db_list:
             places_by_id[place.id] = place
         source_by_region[slug] = "supabase_db"
-        regions_by_slug[slug] = _synthesize_dynamic_region(
+
+        synthesized = _synthesize_dynamic_region(
             slug=slug,
             region_id=next_region_id,
             places=db_list,
             address_by_place_id=address_by_place_id,
+            image_url_by_place_id=image_url_by_place_id,
         )
+        all_regions_by_slug[slug] = synthesized
+
+        if not meets_active_region_density(db_list):
+            logger.debug(
+                "Excluding low-density dynamic region '%s' (total=%d, attractions=%d, restaurants=%d)",
+                slug,
+                len(db_list),
+                sum(1 for p in db_list if p.category == "attraction"),
+                sum(1 for p in db_list if p.category == "restaurant"),
+            )
+            continue
+
+        regions_by_slug[slug] = synthesized
         ordered_slugs.append(slug)
         next_region_id += 1
 
@@ -1010,6 +1096,7 @@ def _build_catalog_snapshot() -> CatalogSnapshot:
         image_url_by_place_id=image_url_by_place_id,
         address_by_place_id=address_by_place_id,
         regions_by_slug=regions_by_slug,
+        all_regions_by_slug=all_regions_by_slug,
         ordered_region_slugs=ordered_slugs,
     )
 
@@ -1035,12 +1122,16 @@ def get_catalog_snapshot(*, force_refresh: bool = False) -> CatalogSnapshot:
 def get_all_regions(*, include_dynamic_db: bool = True) -> list[Region]:
     snapshot = get_catalog_snapshot()
     if not include_dynamic_db:
-        return list(PILOT_SEOUL_REGIONS)
+        return [snapshot.regions_by_slug[r.slug] for r in PILOT_SEOUL_REGIONS]
     return [snapshot.regions_by_slug[slug] for slug in snapshot.ordered_region_slugs]
 
 
-def get_region_by_slug(slug: str) -> Region | None:
-    return get_catalog_snapshot().regions_by_slug.get(slug)
+def get_region_by_slug(slug: str, *, include_inactive: bool = False) -> Region | None:
+    snapshot = get_catalog_snapshot()
+    region = snapshot.regions_by_slug.get(slug)
+    if region is not None or not include_inactive:
+        return region
+    return snapshot.all_regions_by_slug.get(slug)
 
 
 def get_places_for_region(region_slug: str) -> list[Place] | None:

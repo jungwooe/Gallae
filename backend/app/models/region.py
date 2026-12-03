@@ -17,6 +17,7 @@ class Region(BaseModel):
     tags: list[str] = Field(default_factory=list, description="대표 분위기 태그")
     center: Coordinates = Field(..., description="권역 중심 좌표")
     is_pilot: bool = Field(default=True, description="파일럿 권역 여부")
+    hero_image_url: str | None = Field(default=None, description="권역 대표 이미지 URL")
 
 
 class RegionListResponse(BaseModel):

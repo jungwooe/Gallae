@@ -1,5 +1,10 @@
+import re
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+_HHMM_PATTERN = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+MIN_START_TIME_MINUTES = 8 * 60   # 08:00
+MAX_START_TIME_MINUTES = 18 * 60  # 18:00
 
 PlaceCategory = Literal["attraction", "cafe", "restaurant"]
 MealSlot = Literal["lunch", "dinner", "both"]
@@ -110,7 +115,10 @@ class RouteRecommendRequest(BaseModel):
     duration: TripDuration = Field(default="dayTrip", description="여행 기간")
     party_size: PartySize = Field(default="duo", description="여행 인원")
     relationship: str = Field(default="coupleDate", description="동행 관계")
-    start_time: str = Field(default="10:00", description="일정 시작 시각 (HH:MM)")
+    start_time: str = Field(
+        default="10:00",
+        description="1일차 일정 시작 시각 (HH:MM, 허용 범위 08:00~18:00)",
+    )
     variation_seed: int | None = Field(
         default=None,
         ge=0,
@@ -120,6 +128,18 @@ class RouteRecommendRequest(BaseModel):
         default_factory=list,
         description="이번 추천에서 가급적 제외할 장소 ID 목록",
     )
+
+    @field_validator("start_time")
+    @classmethod
+    def validate_start_time(cls, value: str) -> str:
+        cleaned = value.strip()
+        match = _HHMM_PATTERN.match(cleaned)
+        if not match:
+            raise ValueError("start_time은 HH:MM 형식이어야 합니다 (예: 10:00, 14:30).")
+        total_minutes = int(match.group(1)) * 60 + int(match.group(2))
+        if not (MIN_START_TIME_MINUTES <= total_minutes <= MAX_START_TIME_MINUTES):
+            raise ValueError("start_time은 08:00부터 18:00 사이로 지정해 주세요.")
+        return cleaned
 
 
 class RouteRecommendResponse(BaseModel):
@@ -151,7 +171,15 @@ class RouteSwapRequest(BaseModel):
         default_factory=list,
         description="이미 제외했거나 추천에서 빼고 싶은 장소 ID 목록",
     )
-    start_time: str = Field(default="10:00")
+    start_time: str = Field(default="10:00", description="해당 일차 시작 시각 (HH:MM)")
+
+    @field_validator("start_time")
+    @classmethod
+    def validate_swap_start_time(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _HHMM_PATTERN.match(cleaned):
+            raise ValueError("start_time은 HH:MM 형식이어야 합니다 (예: 10:00).")
+        return cleaned
 
 
 class SwapCandidate(BaseModel):

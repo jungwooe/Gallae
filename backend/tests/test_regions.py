@@ -108,6 +108,99 @@ def test_random_destination_candidates_returns_three_distinct_cards() -> None:
         assert isinstance(card["transport_fit_label"], str) and len(card["transport_fit_label"]) > 0
 
 
+def _make_dense_mock_rows(
+    region_slug: str,
+    *,
+    attractions: int = 4,
+    restaurants: int = 3,
+    cafes: int = 2,
+    base_lat: float = 37.50,
+    base_lng: float = 127.00,
+    address_prefix: str = "경기도 용인시 기흥구",
+    hero_image_url: str | None = None,
+    first_attraction_name: str | None = None,
+) -> list[dict[str, Any]]:
+    """테스트용 Supabase `public.places` 레코드를 지정된 카테고리 밀도만큼 생성합니다."""
+    rows: list[dict[str, Any]] = []
+    idx = 0
+    for i in range(attractions):
+        idx += 1
+        name = first_attraction_name if (i == 0 and first_attraction_name) else f"{region_slug} 명소 {i + 1}"
+        row: dict[str, Any] = {
+            "id": f"mock-{region_slug}-attr-{i + 1}",
+            "region_slug": region_slug,
+            "cluster": f"{region_slug}-c001001",
+            "name": name,
+            "category": "attraction",
+            "lat": round(base_lat + i * 0.0004, 5),
+            "lng": round(base_lng + i * 0.0004, 5),
+            "address": f"{address_prefix} 관광로 {idx}",
+            "stay_minutes": 60,
+            "parking_walk_min": 0,
+            "walk_difficulty": "easy",
+            "operating_hours": "09:00-20:00",
+            "signature": f"{name} 대표 포토 스팟",
+            "description": f"{name} 여행지 설명",
+            "tags": ["coupleDate", "familyTrip"],
+            "mission_prompts": [f"{name} 입구에서 인증샷 찍기", f"{name} 풍경 스냅 남기기"],
+        }
+        if i == 0 and hero_image_url:
+            row["image_url"] = hero_image_url
+        else:
+            row["image_url"] = f"https://tong.visitkorea.or.kr/cms/resource/00/{region_slug}_{idx}.jpg"
+        rows.append(row)
+
+    for i in range(restaurants):
+        idx += 1
+        rows.append(
+            {
+                "id": f"mock-{region_slug}-rest-{i + 1}",
+                "region_slug": region_slug,
+                "cluster": f"{region_slug}-c001001",
+                "name": f"{region_slug} 맛집 {i + 1}",
+                "category": "restaurant",
+                "meal_slot": "lunch" if i == 0 else ("dinner" if i == 1 else "both"),
+                "lat": round(base_lat + 0.0006 + i * 0.0003, 5),
+                "lng": round(base_lng + 0.0006 + i * 0.0003, 5),
+                "address": f"{address_prefix} 미식길 {idx}",
+                "image_url": f"https://tong.visitkorea.or.kr/cms/resource/00/{region_slug}_r{idx}.jpg",
+                "stay_minutes": 60,
+                "parking_walk_min": 1,
+                "walk_difficulty": "easy",
+                "operating_hours": "11:00-21:30",
+                "signature": "로컬 시그니처 한상",
+                "description": f"{region_slug} 인기 식당",
+                "tags": ["coupleDate", "familyTrip"],
+                "mission_prompts": ["대표 메뉴 항공샷 남기기", "식당 앞 인증샷 찍기"],
+            }
+        )
+
+    for i in range(cafes):
+        idx += 1
+        rows.append(
+            {
+                "id": f"mock-{region_slug}-cafe-{i + 1}",
+                "region_slug": region_slug,
+                "cluster": f"{region_slug}-c001001",
+                "name": f"{region_slug} 카페 {i + 1}",
+                "category": "cafe",
+                "lat": round(base_lat + 0.0009 + i * 0.0003, 5),
+                "lng": round(base_lng + 0.0009 + i * 0.0003, 5),
+                "address": f"{address_prefix} 카페거리 {idx}",
+                "image_url": f"https://tong.visitkorea.or.kr/cms/resource/00/{region_slug}_c{idx}.jpg",
+                "stay_minutes": 50,
+                "parking_walk_min": 2,
+                "walk_difficulty": "easy",
+                "operating_hours": "10:00-22:00",
+                "signature": "스페셜티 커피와 디저트",
+                "description": f"{region_slug} 감성 카페",
+                "tags": ["coupleDate", "soloHealing"],
+                "mission_prompts": ["창가 자리에서 커피잔 들고 찍기", "디저트 플레이팅 컷 남기기"],
+            }
+        )
+    return rows
+
+
 def test_supabase_places_merge_dynamic_region_and_fallback_to_seed() -> None:
     mock_db_rows: list[dict[str, Any]] = [
         # 서울 파일럿 권역(성수)에 DB 행 1건만 존재 -> 시드 데이터와 자연스럽게 병합(hybrid_db_seed)
@@ -130,94 +223,18 @@ def test_supabase_places_merge_dynamic_region_and_fallback_to_seed() -> None:
             "tags": ["coupleDate", "soloPhotoWalk"],
             "mission_prompts": ["전시관 입구 조형물 앞에서 인증샷 찍기"],
         },
-        # Supabase DB에만 존재하는 강릉 권역 4곳
-        {
-            "id": "tour-gangneung-01",
-            "region_slug": "gangwon-gangneung",
-            "cluster": "anmok-beach",
-            "name": "안목해변 커피거리",
-            "category": "attraction",
-            "lat": 37.7724,
-            "lng": 128.9472,
-            "address": "강원특별자치도 강릉시 창해로14번길 20-1",
-            "image_url": "https://cdn.example.com/anmok.jpg",
-            "stay_minutes": 60,
-            "parking_walk_min": 1,
-            "walk_difficulty": "easy",
-            "operating_hours": "00:00-24:00",
-            "signature": "동해 수평선과 로스터리 카페 거리",
-            "description": "파도 소리를 들으며 걷는 강릉 대표 해변",
-            "tags": ["coupleDate", "friendsTrip"],
-            "mission_prompts": [
-                "안목해변 바다를 배경으로 커피잔 들고 인증샷 찍기",
-                "방파제 산책로에서 수평선과 함께 실루엣 샷 남기기",
-            ],
-        },
-        {
-            "id": "tour-gangneung-02",
-            "region_slug": "gangwon-gangneung",
-            "cluster": "anmok-beach",
-            "name": "안목 해물칼국수",
-            "category": "restaurant",
-            "meal_slot": "lunch",
-            "lat": 37.7731,
-            "lng": 128.9465,
-            "address": "강원특별자치도 강릉시 견소동 12",
-            "stay_minutes": 60,
-            "parking_walk_min": 1,
-            "walk_difficulty": "easy",
-            "operating_hours": "10:30-20:30",
-            "signature": "장칼국수와 동해 가리비전",
-            "description": "안목해변 도보 2분 거리의 로컬 칼국수 맛집",
-            "tags": ["coupleDate", "familyTrip"],
-            "mission_prompts": [
-                "김이 모락모락 나는 장칼국수 한 그릇 항공샷 남기기",
-                "가게 앞 바다 풍경과 함께 식사 전 인증샷 찍기",
-            ],
-        },
-        {
-            "id": "tour-gangneung-03",
-            "region_slug": "gangwon-gangneung",
-            "cluster": "anmok-beach",
-            "name": "보사노바 커피로스터스",
-            "category": "cafe",
-            "lat": 37.7720,
-            "lng": 128.9478,
-            "address": "강원특별자치도 강릉시 창해로14번길 28",
-            "stay_minutes": 50,
-            "parking_walk_min": 2,
-            "walk_difficulty": "easy",
-            "operating_hours": "09:00-22:00",
-            "signature": "오션뷰 루프탑 핸드드립",
-            "description": "안목해변이 한눈에 내려다보이는 루프탑 카페",
-            "tags": ["coupleDate", "soloHealing"],
-            "mission_prompts": [
-                "오션뷰 창가 자리에서 드립커피와 파도 함께 찍기",
-                "루프탑 난간에서 바다 배경 브이 포즈 남기기",
-            ],
-        },
-        {
-            "id": "tour-gangneung-04",
-            "region_slug": "gangwon-gangneung",
-            "cluster": "gyeongpo-lake",
-            "name": "초당 순두부마을 저녁상",
-            "category": "restaurant",
-            "meal_slot": "dinner",
-            "lat": 37.7905,
-            "lng": 128.9146,
-            "address": "강원특별자치도 강릉시 초당순두부길 77",
-            "stay_minutes": 60,
-            "parking_walk_min": 0,
-            "walk_difficulty": "easy",
-            "operating_hours": "11:00-21:00",
-            "signature": "짬뽕순두부와 모두부 정식",
-            "description": "강릉 초당동 대표 순두부 전문점",
-            "tags": ["coupleDate", "familyTrip"],
-            "mission_prompts": [
-                "하얀 초당순두부와 반찬 한 상 차림 사진 찍기",
-                "초당동 소나무 길 입구에서 저녁 산책 인증샷 남기기",
-            ],
-        },
+        # Supabase DB에만 존재하는 강릉 권역 (최소 밀도 충족: 총 8곳 이상, 명소 4, 식당 2, 카페 2)
+        *_make_dense_mock_rows(
+            "gangwon-gangneung",
+            attractions=4,
+            restaurants=2,
+            cafes=2,
+            base_lat=37.7724,
+            base_lng=128.9472,
+            address_prefix="강원특별자치도 강릉시 창해로14번길",
+            hero_image_url="https://cdn.example.com/anmok.jpg",
+            first_attraction_name="안목해변 커피거리",
+        ),
     ]
 
     set_supabase_places_fetcher(lambda: mock_db_rows)
@@ -283,42 +300,28 @@ def test_all_five_pilot_regions_have_real_tour_api_hero_images() -> None:
 
 def test_dynamic_seoul_districts_have_korean_display_names_and_photos() -> None:
     mock_rows: list[dict[str, Any]] = [
-        {
-            "id": "tour-gangnam-01",
-            "region_slug": "seoul-gangnam",
-            "cluster": "seoul-gangnam-core",
-            "name": "논현문화마루도서관",
-            "category": "attraction",
-            "lat": 37.5112,
-            "lng": 127.0315,
-            "address": "서울특별시 강남구 논현로 131길",
-            "image_url": "https://tong.visitkorea.or.kr/cms/resource/56/3431756_image2_1.jpg",
-            "stay_minutes": 60,
-            "walk_difficulty": "easy",
-            "operating_hours": "09:00-20:00",
-            "signature": "도심 문화 라운지",
-            "description": "강남 도심 속 복합 문화 공간",
-            "tags": ["soloHealing"],
-            "mission_prompts": ["입구 포토존에서 인증샷 찍기"],
-        },
-        {
-            "id": "tour-yongsan-01",
-            "region_slug": "seoul-yongsan",
-            "cluster": "seoul-yongsan-core",
-            "name": "국립중앙박물관 전통염료식물원",
-            "category": "attraction",
-            "lat": 37.5238,
-            "lng": 126.9804,
-            "address": "서울특별시 용산구 서빙고로 137",
-            "image_url": "https://tong.visitkorea.or.kr/cms/resource/52/3505552_image2_1.jpg",
-            "stay_minutes": 60,
-            "walk_difficulty": "easy",
-            "operating_hours": "10:00-18:00",
-            "signature": "남산이 보이는 박물관 정원",
-            "description": "용산 국립중앙박물관 야외 산책 스팟",
-            "tags": ["coupleDate"],
-            "mission_prompts": ["남산타워와 정원을 한 프레임에 담기"],
-        },
+        *_make_dense_mock_rows(
+            "seoul-gangnam",
+            attractions=3,
+            restaurants=3,
+            cafes=2,
+            base_lat=37.5112,
+            base_lng=127.0315,
+            address_prefix="서울특별시 강남구 논현로",
+            hero_image_url="https://tong.visitkorea.or.kr/cms/resource/56/3431756_image2_1.jpg",
+            first_attraction_name="논현문화마루도서관",
+        ),
+        *_make_dense_mock_rows(
+            "seoul-yongsan",
+            attractions=3,
+            restaurants=3,
+            cafes=2,
+            base_lat=37.5238,
+            base_lng=126.9804,
+            address_prefix="서울특별시 용산구 서빙고로",
+            hero_image_url="https://tong.visitkorea.or.kr/cms/resource/52/3505552_image2_1.jpg",
+            first_attraction_name="국립중앙박물관 전통염료식물원",
+        ),
     ]
     set_supabase_places_fetcher(lambda: mock_rows)
 
@@ -326,75 +329,59 @@ def test_dynamic_seoul_districts_have_korean_display_names_and_photos() -> None:
     assert gangnam["matched_count"] == 1
     assert gangnam["matched_regions"][0]["region"]["name"] == "강남·압구정"
     assert gangnam["matched_regions"][0]["hero_image_url"] == "https://tong.visitkorea.or.kr/cms/resource/56/3431756_image2_1.jpg"
+    assert gangnam["matched_regions"][0]["region"]["hero_image_url"] == "https://tong.visitkorea.or.kr/cms/resource/56/3431756_image2_1.jpg"
 
     yongsan = client.get("/api/v1/regions/search", params={"q": "용산"}).json()
     assert yongsan["matched_count"] == 1
     assert yongsan["matched_regions"][0]["region"]["name"] == "용산·이태원"
     assert yongsan["matched_regions"][0]["hero_image_url"] == "https://tong.visitkorea.or.kr/cms/resource/52/3505552_image2_1.jpg"
+    assert yongsan["matched_regions"][0]["region"]["hero_image_url"] == "https://tong.visitkorea.or.kr/cms/resource/52/3505552_image2_1.jpg"
 
 
 def test_regions_list_and_search_include_new_seoul_and_gyeonggi_regions_by_default() -> None:
     mock_rows: list[dict[str, Any]] = [
-        {
-            "id": "tour-gyeonggi-yongin-01",
-            "region_slug": "gyeonggi-yongin",
-            "cluster": "gyeonggi-yongin-c001001",
-            "name": "한국민속촌",
-            "category": "attraction",
-            "lat": 37.2588,
-            "lng": 127.1172,
-            "address": "경기도 용인시 기흥구 민속촌로 90",
-            "stay_minutes": 70,
-            "walk_difficulty": "easy",
-            "operating_hours": "10:00-18:30",
-            "signature": "전통 한옥 테마파크",
-            "description": "용인 대표 명소",
-            "tags": ["familyTrip"],
-            "mission_prompts": ["입구에서 인증샷 찍기", "한옥 골목 스냅 남기기"],
-        },
-        {
-            "id": "tour-gyeonggi-seongnam-01",
-            "region_slug": "gyeonggi-seongnam",
-            "cluster": "gyeonggi-seongnam-c001001",
-            "name": "율동공원",
-            "category": "attraction",
-            "lat": 37.3812,
-            "lng": 127.1489,
-            "address": "경기도 성남시 분당구 문정로 145",
-            "stay_minutes": 60,
-            "walk_difficulty": "easy",
-            "operating_hours": "00:00-24:00",
-            "signature": "분당 호수 산책로",
-            "description": "성남 분당 대표 호수 공원",
-            "tags": ["soloHealing"],
-            "mission_prompts": ["호수 산책로 인증샷 찍기", "수변 데크 스냅 남기기"],
-        },
-        {
-            "id": "tour-seoul-nowon-01",
-            "region_slug": "seoul-nowon",
-            "cluster": "seoul-nowon-c001001",
-            "name": "화랑대 철도공원",
-            "category": "attraction",
-            "lat": 37.6242,
-            "lng": 127.0928,
-            "address": "서울특별시 노원구 공릉동 29-51",
-            "stay_minutes": 60,
-            "walk_difficulty": "easy",
-            "operating_hours": "00:00-24:00",
-            "signature": "경춘선숲길 레트로 기차공원",
-            "description": "노원 공릉동 철길 산책 공원",
-            "tags": ["coupleDate"],
-            "mission_prompts": ["구 화랑대역 간판 앞 인증샷 찍기", "기차 옆 산책 스냅 남기기"],
-        },
+        *_make_dense_mock_rows(
+            "gyeonggi-yongin",
+            attractions=4,
+            restaurants=3,
+            cafes=2,
+            base_lat=37.2588,
+            base_lng=127.1172,
+            address_prefix="경기도 용인시 기흥구",
+            first_attraction_name="한국민속촌",
+        ),
+        *_make_dense_mock_rows(
+            "gyeonggi-seongnam",
+            attractions=4,
+            restaurants=3,
+            cafes=2,
+            base_lat=37.3812,
+            base_lng=127.1489,
+            address_prefix="경기도 성남시 분당구",
+            first_attraction_name="율동공원",
+        ),
+        *_make_dense_mock_rows(
+            "seoul-nowon",
+            attractions=4,
+            restaurants=3,
+            cafes=2,
+            base_lat=37.6242,
+            base_lng=127.0928,
+            address_prefix="서울특별시 노원구 공릉동",
+            first_attraction_name="화랑대 철도공원",
+        ),
     ]
     set_supabase_places_fetcher(lambda: mock_rows)
 
-    # 기본 GET /api/v1/regions 가 5개 파일럿 + 신규 서울/경기 DB 권역을 함께 노출
+    # 기본 GET /api/v1/regions 가 5개 파일럿 + 밀도 기준 충족 신규 서울/경기 DB 권역을 함께 노출
     all_resp = client.get("/api/v1/regions")
     assert all_resp.status_code == 200
-    all_slugs = {r["slug"] for r in all_resp.json()["regions"]}
+    all_regions = all_resp.json()["regions"]
+    all_slugs = {r["slug"] for r in all_regions}
     assert {"gyeonggi-yongin", "gyeonggi-seongnam", "seoul-nowon"}.issubset(all_slugs)
     assert len(all_slugs) == 8
+    for region in all_regions:
+        assert isinstance(region["hero_image_url"], str) and region["hero_image_url"].startswith("https://")
 
     # include_expanded=false 지정 시에는 5개 파일럿만 반환
     pilot_only = client.get("/api/v1/regions", params={"include_expanded": False}).json()
@@ -404,3 +391,129 @@ def test_regions_list_and_search_include_new_seoul_and_gyeonggi_regions_by_defau
     assert client.get("/api/v1/regions/search", params={"q": "용인"}).json()["matched_regions"][0]["region"]["slug"] == "gyeonggi-yongin"
     assert client.get("/api/v1/regions/search", params={"q": "분당"}).json()["matched_regions"][0]["region"]["slug"] == "gyeonggi-seongnam"
     assert client.get("/api/v1/regions/search", params={"q": "공릉"}).json()["matched_regions"][0]["region"]["slug"] == "seoul-nowon"
+
+
+def test_minimum_density_filter_excludes_incomplete_regions_and_exposes_active_regions() -> None:
+    """최소 밀도 기준(총 8곳+, 관광지 3곳+, 식당 1곳+) 미달 권역은 제외하고 파일럿 5곳+충족 권역만 노출."""
+    active_specs = [
+        ("seoul-gangnam", 37.5112, 127.0315, "서울특별시 강남구"),
+        ("seoul-yongsan", 37.5238, 126.9804, "서울특별시 용산구"),
+        ("gyeonggi-yongin", 37.2588, 127.1172, "경기도 용인시 기흥구"),
+        ("gyeonggi-goyang", 37.6562, 126.7660, "경기도 고양시 일산동구"),
+        ("gyeonggi-gapyeong", 37.8148, 127.5234, "경기도 가평군 가평읍"),
+        ("gyeonggi-suwon", 37.2821, 127.0138, "경기도 수원시 팔달구"),
+        ("gyeonggi-yangpyeong", 37.5335, 127.3168, "경기도 양평군 양서면"),
+        ("gyeonggi-paju", 37.7897, 126.6989, "경기도 파주시 탄현면"),
+    ]
+    mock_rows: list[dict[str, Any]] = []
+    for slug, lat, lng, addr in active_specs:
+        mock_rows.extend(
+            _make_dense_mock_rows(
+                slug,
+                attractions=3,
+                restaurants=3,
+                cafes=2,
+                base_lat=lat,
+                base_lng=lng,
+                address_prefix=addr,
+            )
+        )
+
+    # 밀도 기준 미달 권역 4종:
+    # 1) 총 7곳 (8곳 미만)
+    mock_rows.extend(
+        _make_dense_mock_rows(
+            "gyeonggi-siheung",
+            attractions=5,
+            restaurants=1,
+            cafes=1,
+            base_lat=37.3801,
+            base_lng=126.8030,
+            address_prefix="경기도 시흥시",
+        )
+    )
+    # 2) 1~5건짜리 소수 권역 (총 3곳)
+    mock_rows.extend(
+        _make_dense_mock_rows(
+            "seoul-gwanak",
+            attractions=2,
+            restaurants=1,
+            cafes=0,
+            base_lat=37.4784,
+            base_lng=126.9516,
+            address_prefix="서울특별시 관악구",
+        )
+    )
+    # 3) 총 10곳이지만 관광지(attraction)가 2곳 (< 3곳)
+    mock_rows.extend(
+        _make_dense_mock_rows(
+            "gyeonggi-gwangju",
+            attractions=2,
+            restaurants=5,
+            cafes=3,
+            base_lat=37.4292,
+            base_lng=127.2551,
+            address_prefix="경기도 광주시",
+        )
+    )
+    # 4) 총 9곳이지만 식당(restaurant)이 0곳 (< 1곳)
+    mock_rows.extend(
+        _make_dense_mock_rows(
+            "gyeonggi-icheon",
+            attractions=6,
+            restaurants=0,
+            cafes=3,
+            base_lat=37.2720,
+            base_lng=127.4350,
+            address_prefix="경기도 이천시",
+        )
+    )
+
+    set_supabase_places_fetcher(lambda: mock_rows)
+
+    resp = client.get("/api/v1/regions")
+    assert resp.status_code == 200
+    body = resp.json()
+    returned_slugs = {r["slug"] for r in body["regions"]}
+
+    # 서울 5개 파일럿 + 활성 8개 = 총 13개 권역 노출
+    assert body["count"] == 13
+    expected_active = {
+        "seochon-buamdong",
+        "seongsu-seoulforest",
+        "yeonnam-mangwon",
+        "jamsil-songridangil",
+        "ikseon-euljiro",
+        *(slug for slug, _, _, _ in active_specs),
+    }
+    assert returned_slugs == expected_active
+
+    # 미완성 4개 권역은 목록·상세·검색·랜덤 추천에서 모두 제외
+    for excluded_slug in ("gyeonggi-siheung", "seoul-gwanak", "gyeonggi-gwangju", "gyeonggi-icheon"):
+        assert excluded_slug not in returned_slugs
+        assert client.get(f"/api/v1/regions/{excluded_slug}").status_code == 404
+
+    assert client.get("/api/v1/regions/search", params={"q": "관악"}).json()["matched_count"] == 0
+    assert client.get("/api/v1/regions/search", params={"q": "시흥"}).json()["matched_count"] == 0
+
+    # 한글 지역명 및 대표 이미지 URL 매핑 검증
+    for region in body["regions"]:
+        assert any("가" <= ch <= "힣" for ch in region["name"]), f"Non-Korean region name: {region['name']}"
+        assert isinstance(region["hero_image_url"], str) and region["hero_image_url"].startswith("https://")
+
+    # '경기 용인', '서울 강남' 등 축약 한글 지역명 키워드 검색 정상 동작
+    for query, expected_slug in (
+        ("경기 용인", "gyeonggi-yongin"),
+        ("경기 고양", "gyeonggi-goyang"),
+        ("경기 가평", "gyeonggi-gapyeong"),
+        ("경기 수원", "gyeonggi-suwon"),
+        ("경기 양평", "gyeonggi-yangpyeong"),
+        ("경기 파주", "gyeonggi-paju"),
+        ("서울 강남", "seoul-gangnam"),
+        ("서울 용산", "seoul-yongsan"),
+    ):
+        s_resp = client.get("/api/v1/regions/search", params={"q": query})
+        assert s_resp.status_code == 200
+        matched = s_resp.json()["matched_regions"]
+        assert len(matched) >= 1, f"Query '{query}' did not match any region"
+        assert matched[0]["region"]["slug"] == expected_slug
