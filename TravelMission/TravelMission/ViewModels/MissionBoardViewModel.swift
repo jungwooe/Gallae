@@ -24,7 +24,9 @@ final class MissionBoardViewModel {
     private(set) var celebrationTrigger: Int = 0
     private(set) var companionSyncTrigger: Int = 0
     private(set) var verificationComments: [UUID: String] = [:]
+    private(set) var verificationModes: [UUID: MissionVerificationMode] = [:]
     private(set) var softLockPassedMissionIDs: Set<UUID> = []
+    private(set) var photoOnlyMissionIDs: Set<UUID> = []
     private(set) var savedPhotoCount: Int = 0
     private(set) var syncErrorInfo: UserFriendlyErrorInfo?
 
@@ -79,44 +81,80 @@ final class MissionBoardViewModel {
             .sorted { $0.stopOrder < $1.stopOrder }
     }
 
-    /// 현재 일차에서 가장 먼저 수행해야 할 미완료 미션 ('다음 미션' 히어로 카드 대상)
+    /// 현재 일차에서 가장 먼저 수행해야 할 대기(`pending`) 미션 ('다음 미션' 히어로 카드 대상)
     var activeMission: RoomMission? {
-        missionsForSelectedDay.first { !$0.isCompleted }
+        missionsForSelectedDay.first(where: \.isPending)
+    }
+
+    var selectedDayProgress: RoomMissionProgressSummary {
+        RoomMissionProgressSummary.evaluate(missions: missionsForSelectedDay)
+    }
+
+    var overallProgress: RoomMissionProgressSummary {
+        RoomMissionProgressSummary.evaluate(missions: missions)
     }
 
     var completedCountForSelectedDay: Int {
-        missionsForSelectedDay.filter(\.isCompleted).count
+        selectedDayProgress.completedCount
+    }
+
+    var skippedCountForSelectedDay: Int {
+        selectedDayProgress.skippedCount
+    }
+
+    var resolvedCountForSelectedDay: Int {
+        selectedDayProgress.resolvedCount
     }
 
     var totalCountForSelectedDay: Int {
-        missionsForSelectedDay.count
+        selectedDayProgress.totalCount
     }
 
     var progressRatioForSelectedDay: Double {
-        guard totalCountForSelectedDay > 0 else { return 0 }
-        return Double(completedCountForSelectedDay) / Double(totalCountForSelectedDay)
+        selectedDayProgress.progressRatio
     }
 
     var progressPercentageForSelectedDay: Int {
-        Int((progressRatioForSelectedDay * 100).rounded())
+        selectedDayProgress.progressPercentage
     }
 
     var isSelectedDayCompleted: Bool {
-        totalCountForSelectedDay > 0 && completedCountForSelectedDay == totalCountForSelectedDay
+        selectedDayProgress.isFullyResolved
     }
 
     var overallCompletedCount: Int {
-        missions.filter(\.isCompleted).count
+        overallProgress.completedCount
+    }
+
+    var overallSkippedCount: Int {
+        overallProgress.skippedCount
+    }
+
+    var overallPendingCount: Int {
+        overallProgress.pendingCount
+    }
+
+    var overallResolvedCount: Int {
+        overallProgress.resolvedCount
     }
 
     var overallTotalCount: Int {
-        missions.count
+        overallProgress.totalCount
+    }
+
+    /// 모든 미션이 `completed` 또는 `skipped` 처리되면 여행 종료 및 리캡 진입이 가능합니다.
+    var isTripCompleted: Bool {
+        overallProgress.isTripCompleted
+    }
+
+    var canEnterRecap: Bool {
+        overallProgress.canEnterRecap
     }
 
     var nextUnfinishedDayNumber: Int? {
         for day in availableDays where day.dayNumber != selectedDayNumber {
             let dayMissions = missions.filter { $0.dayNumber == day.dayNumber }
-            if dayMissions.contains(where: { !$0.isCompleted }) {
+            if dayMissions.contains(where: \.isPending) {
                 return day.dayNumber
             }
         }
@@ -157,7 +195,7 @@ final class MissionBoardViewModel {
     // MARK: - 미션 완료 / 취소 토글
 
     func toggleMission(_ mission: RoomMission) async {
-        guard !updatingMissionIDs.contains(mission.id) else { return }
+        guard !updatingMissionIDs.contains(mission.id), !mission.isSkipped else { return }
         let targetCompleted = !mission.isCompleted
 
         updatingMissionIDs.insert(mission.id)
@@ -165,9 +203,13 @@ final class MissionBoardViewModel {
 
         // 낙관적 UI 반영 (즉각적인 스프링 + 햅틱 피드백)
         var optimistic = mission
+        optimistic.status = targetCompleted ? .completed : .pending
         optimistic.isCompleted = targetCompleted
         optimistic.completedBy = targetCompleted ? currentMember.nickname : nil
         optimistic.completedAt = targetCompleted ? Date() : nil
+        optimistic.skipReason = nil
+        optimistic.skippedBy = nil
+        optimistic.skippedAt = nil
         applyMissionUpdate(optimistic, isRemoteEvent: false)
 
         if targetCompleted {
@@ -197,6 +239,91 @@ final class MissionBoardViewModel {
         }
     }
 
+    // MARK: - 미션 건너뛰기 (`skipped`) 및 되돌리기 (`pending`)
+
+    func skipMission(_ mission: RoomMission, reason: String?) async {
+        guard !updatingMissionIDs.contains(mission.id) else { return }
+        let cleanedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedReason = (cleanedReason?.isEmpty == false) ? cleanedReason : nil
+
+        updatingMissionIDs.insert(mission.id)
+        defer { updatingMissionIDs.remove(mission.id) }
+
+        let optimistic = mission.markedSkipped(
+            reason: resolvedReason,
+            skippedBy: currentMember.nickname,
+            at: Date()
+        )
+        applyMissionUpdate(optimistic, isRemoteEvent: false)
+        haptics.playSelectionTick()
+
+        let reasonText = resolvedReason.map { "사유: \($0) · " } ?? ""
+        showBanner(
+            RealtimeActivityBanner(
+                iconName: "forward.end.fill",
+                title: "\(mission.placeName) 건너뛰기 완료",
+                subtitle: "\(reasonText)리캡에서는 자동으로 제외돼요",
+                isCompanionEvent: false
+            )
+        )
+
+        do {
+            let confirmed = try await roomService.skipMission(
+                roomCode: room.inviteCode,
+                mission: mission,
+                reason: resolvedReason,
+                skippedBy: currentMember.nickname
+            )
+            applyMissionUpdate(confirmed, isRemoteEvent: false)
+            await refreshSavedPhotoCount()
+            syncErrorInfo = nil
+            pendingRetryAction = nil
+        } catch {
+            applyMissionUpdate(mission, isRemoteEvent: false)
+            syncErrorInfo = AppErrorMapper.map(error, context: "미션 건너뛰기 동기화")
+            pendingRetryAction = { [weak self] in
+                await self?.skipMission(mission, reason: resolvedReason)
+            }
+            haptics.playErrorShake()
+        }
+    }
+
+    func restoreSkippedMission(_ mission: RoomMission) async {
+        guard mission.isSkipped, !updatingMissionIDs.contains(mission.id) else { return }
+
+        updatingMissionIDs.insert(mission.id)
+        defer { updatingMissionIDs.remove(mission.id) }
+
+        var optimistic = mission
+        optimistic.status = .pending
+        optimistic.isCompleted = false
+        optimistic.completedBy = nil
+        optimistic.completedAt = nil
+        optimistic.skipReason = nil
+        optimistic.skippedBy = nil
+        optimistic.skippedAt = nil
+        applyMissionUpdate(optimistic, isRemoteEvent: false)
+        haptics.playSelectionTick()
+
+        do {
+            let confirmed = try await roomService.updateMissionCompletion(
+                mission: mission,
+                isCompleted: false,
+                completedBy: nil
+            )
+            applyMissionUpdate(confirmed, isRemoteEvent: false)
+            syncErrorInfo = nil
+            pendingRetryAction = nil
+        } catch {
+            applyMissionUpdate(mission, isRemoteEvent: false)
+            syncErrorInfo = AppErrorMapper.map(error, context: "미션 상태 복구")
+            pendingRetryAction = { [weak self] in
+                await self?.restoreSkippedMission(mission)
+            }
+            haptics.playErrorShake()
+        }
+    }
+
     // MARK: - GPS + AI 사진 미션 인증 통과 후 실시간 완료 반영 & 추억 사진 저장
 
     func completeMissionAfterVerification(
@@ -207,8 +334,14 @@ final class MissionBoardViewModel {
         guard response.passed else { return }
 
         verificationComments[mission.id] = response.comment
+        verificationModes[mission.id] = response.verificationMode
         if response.softLockApplied {
             softLockPassedMissionIDs.insert(mission.id)
+        }
+        if response.verificationMode == .photoOnly {
+            photoOnlyMissionIDs.insert(mission.id)
+        } else {
+            photoOnlyMissionIDs.remove(mission.id)
         }
 
         // 인증 통과 사진을 스토리지 추상화 레이어(로컬 / 향후 Cloudflare R2)에 보존
@@ -240,18 +373,30 @@ final class MissionBoardViewModel {
             defer { updatingMissionIDs.remove(mission.id) }
 
             var optimistic = mission
+            optimistic.status = .completed
             optimistic.isCompleted = true
             optimistic.completedBy = currentMember.nickname
             optimistic.completedAt = Date()
+            optimistic.skipReason = nil
+            optimistic.skippedBy = nil
+            optimistic.skippedAt = nil
             applyMissionUpdate(optimistic, isRemoteEvent: false)
 
             celebrationTrigger += 1
+            let bannerTitle: String
+            if response.softLockApplied {
+                bannerTitle = "\(mission.placeName) 신뢰 통과 완료!"
+            } else if response.verificationMode == .photoOnly {
+                bannerTitle = "\(mission.placeName) 사진 단독 인증 완료!"
+            } else {
+                bannerTitle = "\(mission.placeName) AI 사진 인증 완료!"
+            }
             showBanner(
                 RealtimeActivityBanner(
-                    iconName: response.softLockApplied ? "checkmark.seal.fill" : "sparkles",
-                    title: response.softLockApplied
-                        ? "\(mission.placeName) 신뢰 통과 완료!"
-                        : "\(mission.placeName) AI 사진 인증 완료!",
+                    iconName: response.softLockApplied
+                        ? "checkmark.seal.fill"
+                        : (response.verificationMode == .photoOnly ? "camera.aperture" : "sparkles"),
+                    title: bannerTitle,
                     subtitle: response.comment,
                     isCompanionEvent: false
                 )
@@ -279,7 +424,7 @@ final class MissionBoardViewModel {
 
     func refreshSavedPhotoCount() async {
         if let records = try? await mediaStorage.loadPhotoRecords(for: room.id) {
-            savedPhotoCount = records.count
+            savedPhotoCount = RecapMediaFilter.eligiblePhotoRecords(from: records, missions: missions).count
         }
     }
 
@@ -358,6 +503,9 @@ final class MissionBoardViewModel {
             let completedByOther = updated.isCompleted
                 && previous?.isCompleted == false
                 && updated.completedBy != currentMember.nickname
+            let skippedByOther = updated.isSkipped
+                && previous?.isSkipped != true
+                && updated.skippedBy != currentMember.nickname
 
             applyMissionUpdate(updated, isRemoteEvent: true)
 
@@ -370,6 +518,19 @@ final class MissionBoardViewModel {
                         iconName: "checkmark.seal.fill",
                         title: "\(actor)님이 미션을 완료했어요!",
                         subtitle: "\(updated.placeName) · 다음 미션으로 자동 전환됨",
+                        isCompanionEvent: true
+                    )
+                )
+            } else if skippedByOther {
+                let actor = updated.skippedBy ?? "동행자"
+                let reasonSuffix = updated.skipReason.map { " (\($0))" } ?? ""
+                haptics.playCompanionSyncPulse()
+                companionSyncTrigger += 1
+                showBanner(
+                    RealtimeActivityBanner(
+                        iconName: "forward.end.fill",
+                        title: "\(actor)님이 장소를 건너뛰었어요",
+                        subtitle: "\(updated.placeName)\(reasonSuffix) · 다음 미션으로 이동됨",
                         isCompanionEvent: true
                     )
                 )

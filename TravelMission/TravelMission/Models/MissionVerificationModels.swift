@@ -53,7 +53,7 @@ nonisolated enum GPSVerificationState: Equatable, Sendable {
     case idle
     case checking
     case withinRadius(distanceMeters: Double, allowedRadiusMeters: Int, coordinate: RouteCoordinatePoint, isSimulated: Bool)
-    case outOfRange(distanceMeters: Double, allowedRadiusMeters: Int, coordinate: RouteCoordinatePoint)
+    case outOfRange(distanceMeters: Double, allowedRadiusMeters: Int, coordinate: RouteCoordinatePoint, isSimulated: Bool = false)
     case permissionDenied
     case unavailable(String)
 
@@ -62,9 +62,14 @@ nonisolated enum GPSVerificationState: Equatable, Sendable {
         return false
     }
 
+    var isOutOfRange: Bool {
+        if case .outOfRange = self { return true }
+        return false
+    }
+
     var currentCoordinate: RouteCoordinatePoint? {
         switch self {
-        case .withinRadius(_, _, let coord, _), .outOfRange(_, _, let coord):
+        case .withinRadius(_, _, let coord, _), .outOfRange(_, _, let coord, _):
             return coord
         default:
             return nil
@@ -73,7 +78,7 @@ nonisolated enum GPSVerificationState: Equatable, Sendable {
 
     var distanceMeters: Double? {
         switch self {
-        case .withinRadius(let distance, _, _, _), .outOfRange(let distance, _, _):
+        case .withinRadius(let distance, _, _, _), .outOfRange(let distance, _, _, _):
             return distance
         default:
             return nil
@@ -81,14 +86,32 @@ nonisolated enum GPSVerificationState: Equatable, Sendable {
     }
 
     var isSimulated: Bool {
-        if case .withinRadius(_, _, _, let simulated) = self {
+        switch self {
+        case .withinRadius(_, _, _, let simulated), .outOfRange(_, _, _, let simulated):
             return simulated
+        default:
+            return false
         }
-        return false
     }
 }
 
 // MARK: - 백엔드 POST /api/missions/verify 요청·응답 스키마
+
+nonisolated enum MissionVerificationMode: String, Codable, Hashable, Sendable {
+    case gpsAndPhoto = "gps_and_photo"
+    case photoOnly = "photo_only"
+
+    var isPhotoOnly: Bool {
+        self == .photoOnly
+    }
+
+    var badgeTitle: String {
+        switch self {
+        case .gpsAndPhoto: "GPS + 사진 인증"
+        case .photoOnly: "사진 단독 인증"
+        }
+    }
+}
 
 nonisolated struct MissionVerifyRequestPayload: Encodable, Sendable {
     let missionId: String
@@ -104,6 +127,39 @@ nonisolated struct MissionVerifyRequestPayload: Encodable, Sendable {
     let targetLng: Double
     let imageBase64: String
     let mimeType: String
+    let photoOnlyFallback: Bool
+
+    init(
+        missionId: String,
+        roomId: String,
+        placeId: String,
+        placeName: String,
+        placeCategory: String,
+        isLargeVenue: Bool,
+        missionDescription: String,
+        currentLat: Double,
+        currentLng: Double,
+        targetLat: Double,
+        targetLng: Double,
+        imageBase64: String,
+        mimeType: String = "image/jpeg",
+        photoOnlyFallback: Bool = false
+    ) {
+        self.missionId = missionId
+        self.roomId = roomId
+        self.placeId = placeId
+        self.placeName = placeName
+        self.placeCategory = placeCategory
+        self.isLargeVenue = isLargeVenue
+        self.missionDescription = missionDescription
+        self.currentLat = currentLat
+        self.currentLng = currentLng
+        self.targetLat = targetLat
+        self.targetLng = targetLng
+        self.imageBase64 = imageBase64
+        self.mimeType = mimeType
+        self.photoOnlyFallback = photoOnlyFallback
+    }
 
     enum CodingKeys: String, CodingKey {
         case missionId = "mission_id"
@@ -119,6 +175,7 @@ nonisolated struct MissionVerifyRequestPayload: Encodable, Sendable {
         case targetLng = "target_lng"
         case imageBase64 = "image_base64"
         case mimeType = "mime_type"
+        case photoOnlyFallback = "photo_only_fallback"
     }
 }
 
@@ -136,10 +193,37 @@ nonisolated struct MissionVerifyResponse: Codable, Hashable, Sendable {
     let distanceMeters: Double
     let allowedRadiusMeters: Int
     let verificationStage: MissionVerificationStage
+    let verificationMode: MissionVerificationMode
     let softLockApplied: Bool
     let failureCount: Int
     let remainingAttemptsUntilSoftLock: Int
     let aiProvider: String
+
+    init(
+        passed: Bool,
+        comment: String,
+        gpsVerified: Bool,
+        distanceMeters: Double,
+        allowedRadiusMeters: Int,
+        verificationStage: MissionVerificationStage,
+        verificationMode: MissionVerificationMode = .gpsAndPhoto,
+        softLockApplied: Bool,
+        failureCount: Int,
+        remainingAttemptsUntilSoftLock: Int,
+        aiProvider: String
+    ) {
+        self.passed = passed
+        self.comment = comment
+        self.gpsVerified = gpsVerified
+        self.distanceMeters = distanceMeters
+        self.allowedRadiusMeters = allowedRadiusMeters
+        self.verificationStage = verificationStage
+        self.verificationMode = verificationMode
+        self.softLockApplied = softLockApplied
+        self.failureCount = failureCount
+        self.remainingAttemptsUntilSoftLock = remainingAttemptsUntilSoftLock
+        self.aiProvider = aiProvider
+    }
 
     enum CodingKeys: String, CodingKey {
         case passed
@@ -148,10 +232,26 @@ nonisolated struct MissionVerifyResponse: Codable, Hashable, Sendable {
         case distanceMeters = "distance_meters"
         case allowedRadiusMeters = "allowed_radius_meters"
         case verificationStage = "verification_stage"
+        case verificationMode = "verification_mode"
         case softLockApplied = "soft_lock_applied"
         case failureCount = "failure_count"
         case remainingAttemptsUntilSoftLock = "remaining_attempts_until_soft_lock"
         case aiProvider = "ai_provider"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.passed = try container.decode(Bool.self, forKey: .passed)
+        self.comment = try container.decode(String.self, forKey: .comment)
+        self.gpsVerified = try container.decode(Bool.self, forKey: .gpsVerified)
+        self.distanceMeters = try container.decode(Double.self, forKey: .distanceMeters)
+        self.allowedRadiusMeters = try container.decode(Int.self, forKey: .allowedRadiusMeters)
+        self.verificationStage = try container.decode(MissionVerificationStage.self, forKey: .verificationStage)
+        self.verificationMode = try container.decodeIfPresent(MissionVerificationMode.self, forKey: .verificationMode) ?? .gpsAndPhoto
+        self.softLockApplied = try container.decodeIfPresent(Bool.self, forKey: .softLockApplied) ?? false
+        self.failureCount = try container.decodeIfPresent(Int.self, forKey: .failureCount) ?? 0
+        self.remainingAttemptsUntilSoftLock = try container.decodeIfPresent(Int.self, forKey: .remainingAttemptsUntilSoftLock) ?? 2
+        self.aiProvider = try container.decode(String.self, forKey: .aiProvider)
     }
 }
 

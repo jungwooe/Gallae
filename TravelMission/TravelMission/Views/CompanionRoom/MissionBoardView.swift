@@ -4,6 +4,7 @@ struct MissionBoardView: View {
     @State private var viewModel: MissionBoardViewModel
     @State private var inviteSheetSession: RoomSession?
     @State private var verificationTarget: MissionVerificationTarget?
+    @State private var skipTargetMission: RoomMission?
     @State private var mapDestination: MapNavigationDestination?
     @State private var showRecapSheet = false
     @State private var showLeaveRoomDialog = false
@@ -46,6 +47,8 @@ struct MissionBoardView: View {
                         members: viewModel.members,
                         currentMemberName: viewModel.currentMember.nickname,
                         completedCount: viewModel.completedCountForSelectedDay,
+                        skippedCount: viewModel.skippedCountForSelectedDay,
+                        resolvedCount: viewModel.resolvedCountForSelectedDay,
                         totalCount: viewModel.totalCountForSelectedDay,
                         progressRatio: viewModel.progressRatioForSelectedDay,
                         progressPercentage: viewModel.progressPercentageForSelectedDay,
@@ -95,6 +98,10 @@ struct MissionBoardView: View {
                                         mission: activeMission,
                                         stopDetail: activeStop
                                     )
+                                },
+                                onSkip: {
+                                    HapticsManager.shared.playSelectionTick()
+                                    skipTargetMission = activeMission
                                 }
                             )
                             .id(activeMission.id)
@@ -113,6 +120,9 @@ struct MissionBoardView: View {
                             DayCompletedCelebrationCard(
                                 dayNumber: viewModel.selectedDayNumber,
                                 regionName: viewModel.selectedDayRoute?.regionName ?? viewModel.room.regionName,
+                                completedCount: viewModel.completedCountForSelectedDay,
+                                skippedCount: viewModel.skippedCountForSelectedDay,
+                                isTripCompleted: viewModel.isTripCompleted,
                                 nextUnfinishedDay: viewModel.nextUnfinishedDayNumber,
                                 celebrationTrigger: viewModel.celebrationTrigger,
                                 onSelectNextDay: { nextDay in
@@ -152,6 +162,8 @@ struct MissionBoardView: View {
                     TripRecapLaunchCard(
                         savedPhotoCount: viewModel.savedPhotoCount,
                         completedMissionCount: viewModel.overallCompletedCount,
+                        skippedMissionCount: viewModel.overallSkippedCount,
+                        isTripCompleted: viewModel.isTripCompleted,
                         onOpenRecap: {
                             showRecapSheet = true
                         }
@@ -249,12 +261,25 @@ struct MissionBoardView: View {
                 }
             )
         }
+        .sheet(item: $skipTargetMission) { mission in
+            MissionSkipReasonSheet(
+                mission: mission,
+                onConfirmSkip: { reason in
+                    Task {
+                        await viewModel.skipMission(mission, reason: reason)
+                    }
+                }
+            )
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showRecapSheet) {
             TripRecapSlideshowView(
                 room: viewModel.room,
                 members: viewModel.members,
                 missions: viewModel.missions,
                 verificationComments: viewModel.verificationComments,
+                verificationModes: viewModel.verificationModes,
                 currentMemberName: viewModel.currentMember.nickname,
                 mediaStorage: viewModel.mediaStorage,
                 onTripFinished: {
@@ -282,7 +307,7 @@ struct MissionBoardView: View {
                 ForEach(viewModel.availableDays, id: \.dayNumber) { day in
                     let isSelected = day.dayNumber == viewModel.selectedDayNumber
                     let dayMissions = viewModel.missions.filter { $0.dayNumber == day.dayNumber }
-                    let dayDone = dayMissions.filter(\.isCompleted).count
+                    let dayProgress = RoomMissionProgressSummary.evaluate(missions: dayMissions)
 
                     Button {
                         withAnimation(boardSpring) {
@@ -299,7 +324,7 @@ struct MissionBoardView: View {
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(isSelected ? .white.opacity(0.9) : .secondary)
 
-                            Text("\(dayDone)/\(dayMissions.count)")
+                            Text("\(dayProgress.resolvedCount)/\(dayProgress.totalCount)")
                                 .font(.caption2.weight(.bold))
                                 .fontDesign(.rounded)
                                 .monospacedDigit()
@@ -326,7 +351,7 @@ struct MissionBoardView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(day.dayNumber)일차 \(day.regionName), \(dayMissions.count)개 중 \(dayDone)개 완료")
+                    .accessibilityLabel("\(day.dayNumber)일차 \(day.regionName), \(dayProgress.totalCount)개 중 \(dayProgress.completedCount)개 완료, \(dayProgress.skippedCount)개 건너뜀")
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
@@ -345,7 +370,11 @@ struct MissionBoardView: View {
 
                 Spacer()
 
-                Text("전체 \(viewModel.overallCompletedCount)/\(viewModel.overallTotalCount) 완료")
+                Text(
+                    viewModel.overallSkippedCount > 0
+                        ? "완료 \(viewModel.overallCompletedCount) · 건너뜀 \(viewModel.overallSkippedCount) / \(viewModel.overallTotalCount)"
+                        : "전체 \(viewModel.overallCompletedCount)/\(viewModel.overallTotalCount) 완료"
+                )
                     .font(.caption.weight(.semibold))
                     .fontDesign(.rounded)
                     .monospacedDigit()
@@ -408,6 +437,7 @@ struct MissionBoardView: View {
                             isUpdating: viewModel.updatingMissionIDs.contains(mission.id),
                             aiComment: viewModel.verificationComments[mission.id],
                             isSoftLockPassed: viewModel.softLockPassedMissionIDs.contains(mission.id),
+                            isPhotoOnlyVerified: viewModel.photoOnlyMissionIDs.contains(mission.id),
                             onNavigate: viewModel.navigationDestination(for: mission).map { destination in
                                 {
                                     HapticsManager.shared.playSelectionTick()
@@ -419,6 +449,15 @@ struct MissionBoardView: View {
                                     mission: mission,
                                     stopDetail: stop
                                 )
+                            },
+                            onSkip: {
+                                HapticsManager.shared.playSelectionTick()
+                                skipTargetMission = mission
+                            },
+                            onRestore: {
+                                Task {
+                                    await viewModel.restoreSkippedMission(mission)
+                                }
                             },
                             onToggle: {
                                 Task {
@@ -464,6 +503,8 @@ private struct MissionProgressHeaderCard: View {
     let members: [RoomMember]
     let currentMemberName: String
     let completedCount: Int
+    let skippedCount: Int
+    let resolvedCount: Int
     let totalCount: Int
     let progressRatio: Double
     let progressPercentage: Int
@@ -556,17 +597,28 @@ private struct MissionProgressHeaderCard: View {
             // 진행률 카운터 & 스프링 애니메이션 프로그레스 바
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
-                    HStack(spacing: 4) {
-                        Text("오늘 미션 달성률")
+                    HStack(spacing: 5) {
+                        Text(skippedCount > 0 ? "오늘 미션 진행률" : "오늘 미션 달성률")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
 
-                        Text("\(completedCount)/\(totalCount)")
+                        Text("\(resolvedCount)/\(totalCount)")
                             .font(.caption.weight(.bold))
                             .fontDesign(.rounded)
                             .monospacedDigit()
                             .contentTransition(.numericText())
                             .foregroundStyle(.primary)
+
+                        if skippedCount > 0 {
+                            Text("완료 \(completedCount) · 건너뜀 \(skippedCount)")
+                                .font(.caption2.weight(.semibold))
+                                .fontDesign(.rounded)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
                     }
 
                     Spacer()
@@ -639,6 +691,7 @@ private struct ActiveMissionHeroCard: View {
     let isUpdating: Bool
     let onNavigate: (() -> Void)?
     let onVerify: () -> Void
+    let onSkip: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -665,6 +718,22 @@ private struct ActiveMissionHeroCard: View {
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
+
+                Menu {
+                    Button {
+                        onSkip()
+                    } label: {
+                        Label("이 장소 건너뛰기", systemImage: "forward.end.fill")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
+                }
+                .disabled(isUpdating)
+                .accessibilityLabel("\(mission.placeName) 더보기 메뉴")
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -755,6 +824,9 @@ private struct ActiveMissionHeroCard: View {
 private struct DayCompletedCelebrationCard: View {
     let dayNumber: Int
     let regionName: String
+    let completedCount: Int
+    let skippedCount: Int
+    let isTripCompleted: Bool
     let nextUnfinishedDay: Int?
     let celebrationTrigger: Int
     let onSelectNextDay: (Int) -> Void
@@ -762,18 +834,18 @@ private struct DayCompletedCelebrationCard: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: "party.popper.fill")
+            Image(systemName: isTripCompleted ? "party.popper.fill" : "checkmark.seal.fill")
                 .font(.largeTitle)
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(.green)
                 .symbolEffect(.bounce, value: celebrationTrigger)
                 .accessibilityHidden(true)
 
-            Text("\(dayNumber)일차 \(regionName) 미션 완주!")
+            Text(isTripCompleted ? "\(regionName) 여행 미션 완료!" : "\(dayNumber)일차 \(regionName) 미션 완주!")
                 .font(.headline)
                 .foregroundStyle(.primary)
 
-            Text("동행자와 함께 오늘 코스의 모든 미션을 성공적으로 완료했어요.")
+            Text(summaryMessage)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -799,12 +871,17 @@ private struct DayCompletedCelebrationCard: View {
                 }
 
                 Button(action: onOpenRecap) {
-                    Label("추억 리캡 만들기", systemImage: "film.stack")
+                    Label(isTripCompleted ? "여행 종료 · 추억 리캡" : "추억 리캡 만들기", systemImage: "film.stack")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(isTripCompleted && nextUnfinishedDay == nil ? .white : Color.accentColor)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        .background(
+                            isTripCompleted && nextUnfinishedDay == nil
+                                ? Color.accentColor
+                                : Color.accentColor.opacity(0.14),
+                            in: Capsule()
+                        )
                 }
                 .buttonStyle(.tactileSelection)
             }
@@ -821,6 +898,16 @@ private struct DayCompletedCelebrationCard: View {
                 .strokeBorder(Color.green.opacity(0.28), lineWidth: 1.5)
         }
     }
+
+    private var summaryMessage: String {
+        if skippedCount > 0 {
+            if isTripCompleted {
+                return "완료 \(completedCount)곳 · 건너뜀 \(skippedCount)곳으로 일정을 마무리했어요. 이제 여행을 종료하고 리캡을 확인할 수 있어요."
+            }
+            return "완료 \(completedCount)곳 · 건너뜀 \(skippedCount)곳으로 오늘 일정을 마무리했어요."
+        }
+        return "동행자와 함께 오늘 코스의 모든 미션을 성공적으로 완료했어요."
+    }
 }
 
 // MARK: - 3.5 여행 종료 추억 리캡 슬라이드쇼 진입 카드
@@ -828,6 +915,8 @@ private struct DayCompletedCelebrationCard: View {
 private struct TripRecapLaunchCard: View {
     let savedPhotoCount: Int
     let completedMissionCount: Int
+    let skippedMissionCount: Int
+    let isTripCompleted: Bool
     let onOpenRecap: () -> Void
 
     var body: some View {
@@ -837,7 +926,7 @@ private struct TripRecapLaunchCard: View {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [Color.accentColor, Color.indigo],
+                                colors: isTripCompleted ? [Color.green, Color.teal] : [Color.accentColor, Color.indigo],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
@@ -851,18 +940,25 @@ private struct TripRecapLaunchCard: View {
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("여행 종료 · 추억 리캡 슬라이드쇼")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.primary)
+                    HStack(spacing: 6) {
+                        Text("여행 종료 · 추억 리캡 슬라이드쇼")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.primary)
 
-                    Text(
-                        savedPhotoCount > 0
-                            ? "인증 사진 \(savedPhotoCount)장으로 음악·트랜지션 MP4 영상 만들기"
-                            : "완료 미션 \(completedMissionCount)개 · 음악과 함께 리캡 MP4 미리보기"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                        if isTripCompleted {
+                            Text("리캡 가능")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.14), in: Capsule())
+                        }
+                    }
+
+                    Text(subtitleText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
 
                 Spacer(minLength: 4)
@@ -880,11 +976,27 @@ private struct TripRecapLaunchCard: View {
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
+                    .strokeBorder(
+                        (isTripCompleted ? Color.green : Color.accentColor).opacity(0.24),
+                        lineWidth: 1
+                    )
             }
         }
         .buttonStyle(.tactileSelection)
         .accessibilityLabel("여행 종료 추억 리캡 슬라이드쇼 열기")
+    }
+
+    private var subtitleText: String {
+        if savedPhotoCount > 0 {
+            if skippedMissionCount > 0 {
+                return "인증 사진 \(savedPhotoCount)장으로 리캡 만들기 (건너뛴 \(skippedMissionCount)곳 자동 제외)"
+            }
+            return "인증 사진 \(savedPhotoCount)장으로 음악·트랜지션 MP4 영상 만들기"
+        }
+        if skippedMissionCount > 0 {
+            return "완료 \(completedMissionCount)곳 · 건너뜀 \(skippedMissionCount)곳 · 여행 마무리 및 기록함 저장"
+        }
+        return "완료 미션 \(completedMissionCount)개 · 여행 마무리 및 기록함 저장"
     }
 }
 
@@ -938,8 +1050,11 @@ private struct MissionTimelineCard: View {
     let isUpdating: Bool
     let aiComment: String?
     let isSoftLockPassed: Bool
+    let isPhotoOnlyVerified: Bool
     let onNavigate: (() -> Void)?
     let onVerify: () -> Void
+    let onSkip: () -> Void
+    let onRestore: () -> Void
     let onToggle: () -> Void
 
     var body: some View {
@@ -958,6 +1073,11 @@ private struct MissionTimelineCard: View {
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.white)
                             .contentTransition(.symbolEffect(.replace))
+                    } else if mission.isSkipped {
+                        Image(systemName: "forward.end.fill")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.symbolEffect(.replace))
                     } else {
                         Text("\(mission.stopOrder)")
                             .font(.caption.weight(.bold))
@@ -968,28 +1088,36 @@ private struct MissionTimelineCard: View {
                 }
             }
             .buttonStyle(.tactileSelection)
-            .disabled(isUpdating)
-            .accessibilityLabel(
-                mission.isCompleted
-                    ? "\(mission.placeName) 미션 완료됨, 다시 누르면 취소"
-                    : "\(mission.placeName) 미션 완료 표시"
-            )
+            .disabled(isUpdating || mission.isSkipped)
+            .accessibilityLabel(circleAccessibilityLabel)
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text(mission.placeName)
                         .font(.subheadline.weight(.bold))
-                        .foregroundStyle(mission.isCompleted ? .secondary : .primary)
+                        .foregroundStyle(mission.isResolved ? .secondary : .primary)
                         .strikethrough(mission.isCompleted, color: .secondary)
 
                     Text(mission.category.title)
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(mission.category.tintColor)
+                        .foregroundStyle(mission.isSkipped ? .secondary : mission.category.tintColor)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(mission.category.tintColor.opacity(0.12), in: Capsule())
+                        .background(
+                            mission.isSkipped
+                                ? Color(.tertiarySystemFill)
+                                : mission.category.tintColor.opacity(0.12),
+                            in: Capsule()
+                        )
 
-                    if isActive {
+                    if mission.isSkipped {
+                        Text("건너뜀")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color(.systemGray5), in: Capsule())
+                    } else if isActive {
                         Text("진행 중")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(Color.accentColor)
@@ -999,11 +1127,37 @@ private struct MissionTimelineCard: View {
                     }
 
                     Spacer(minLength: 0)
+
+                    if mission.isPending || mission.isSkipped {
+                        Menu {
+                            if mission.isPending {
+                                Button {
+                                    onSkip()
+                                } label: {
+                                    Label("이 장소 건너뛰기", systemImage: "forward.end.fill")
+                                }
+                            } else if mission.isSkipped {
+                                Button {
+                                    onRestore()
+                                } label: {
+                                    Label("건너뛰기 취소 (다시 진행)", systemImage: "arrow.uturn.backward")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 26, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                        .disabled(isUpdating)
+                        .accessibilityLabel("\(mission.placeName) 미션 옵션")
+                    }
                 }
 
                 Text(mission.missionContent)
                     .font(.footnote)
-                    .foregroundStyle(mission.isCompleted ? .tertiary : .secondary)
+                    .foregroundStyle(mission.isResolved ? .tertiary : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if mission.isCompleted, let actor = mission.completedBy {
@@ -1017,6 +1171,15 @@ private struct MissionTimelineCard: View {
                             Text("\(actor)님 완료")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.green)
+
+                            if isPhotoOnlyVerified {
+                                Text("사진 단독 인증")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.indigo)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Color.indigo.opacity(0.12), in: Capsule())
+                            }
 
                             if isSoftLockPassed {
                                 Text("신뢰 통과")
@@ -1044,6 +1207,35 @@ private struct MissionTimelineCard: View {
                         }
                     }
                     .padding(.top, 2)
+                } else if mission.isSkipped {
+                    HStack(alignment: .center, spacing: 6) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "forward.end.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+
+                            Text(skippedMetadataText)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button(action: onVerify) {
+                            Label("미션 인증하기", systemImage: "camera.viewfinder")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(.tertiaryLabel))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(true)
+                        .accessibilityLabel("\(mission.placeName) 건너뛴 미션으로 인증 비활성화됨")
+                    }
+                    .padding(.top, 4)
                 } else {
                     HStack(alignment: .center, spacing: 6) {
                         if let stopDetail {
@@ -1096,7 +1288,7 @@ private struct MissionTimelineCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
+                .fill(mission.isSkipped ? Color(.tertiarySystemGroupedBackground) : Color(.secondarySystemGroupedBackground))
                 .overlay {
                     if isActive {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -1108,6 +1300,9 @@ private struct MissionTimelineCard: View {
             if isActive {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1.5)
+            } else if mission.isSkipped {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color(.separator).opacity(0.30), lineWidth: 0.8)
             }
         }
     }
@@ -1116,7 +1311,164 @@ private struct MissionTimelineCard: View {
         if mission.isCompleted {
             return .green
         }
+        if mission.isSkipped {
+            return Color(.systemGray5)
+        }
         return isActive ? Color.accentColor : Color(.tertiarySystemFill)
+    }
+
+    private var circleAccessibilityLabel: String {
+        if mission.isCompleted {
+            return "\(mission.placeName) 미션 완료됨, 다시 누르면 취소"
+        }
+        if mission.isSkipped {
+            return "\(mission.placeName) 건너뛴 미션"
+        }
+        return "\(mission.placeName) 미션 완료 표시"
+    }
+
+    private var skippedMetadataText: String {
+        var parts: [String] = []
+        if let actor = mission.skippedBy, !actor.isEmpty {
+            parts.append("\(actor)님 건너뜀")
+        } else {
+            parts.append("건너뛴 장소")
+        }
+        if let reason = mission.skipReason, !reason.isEmpty {
+            parts.append(reason)
+        }
+        if let timeText = mission.formattedSkippedTime {
+            parts.append(timeText)
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - 5.5 미션 건너뛰기 사유 선택 시트
+
+private struct MissionSkipReasonSheet: View {
+    let mission: RoomMission
+    let onConfirmSkip: (String) -> Void
+
+    @State private var selectedReason: MissionSkipReason = .closedOrWaiting
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let haptics = HapticsManager.shared
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "forward.end.circle.fill")
+                            .font(.title3)
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+
+                        Text(mission.placeName)
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.primary)
+                    }
+
+                    Text("휴무·웨이팅이나 일정 변경으로 방문이 어렵다면 건너뛸 수 있어요. 건너뛴 장소는 리캡 영상에서 자동으로 제외되며 여행 완료 진행을 막지 않아요.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                VStack(spacing: 10) {
+                    ForEach(MissionSkipReason.allCases) { reason in
+                        let isSelected = selectedReason == reason
+                        Button {
+                            haptics.playSelectionTick()
+                            withAnimation(
+                                reduceMotion
+                                    ? .easeOut(duration: 0.14)
+                                    : .spring(response: 0.35, dampingFraction: 0.72)
+                            ) {
+                                selectedReason = reason
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: reason.iconName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                    .frame(width: 24)
+                                    .accessibilityHidden(true)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(reason.title)
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(.primary)
+
+                                    Text(reason.subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+
+                                Spacer(minLength: 4)
+
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color(.tertiaryLabel))
+                                    .contentTransition(.symbolEffect(.replace))
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .background(
+                                isSelected
+                                    ? Color.accentColor.opacity(0.09)
+                                    : Color(.secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                    .strokeBorder(
+                                        isSelected ? Color.accentColor.opacity(0.45) : Color(.separator).opacity(0.28),
+                                        lineWidth: isSelected ? 1.5 : 0.8
+                                    )
+                            }
+                        }
+                        .buttonStyle(.tactileSelection)
+                        .accessibilityLabel("\(reason.title), \(reason.subtitle)")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+
+                Spacer(minLength: 0)
+
+                Button {
+                    onConfirmSkip(selectedReason.rawValue)
+                    dismiss()
+                } label: {
+                    Label("이 장소 건너뛰기", systemImage: "forward.end.fill")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(
+                            Color(.secondaryLabel),
+                            in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        )
+                }
+                .buttonStyle(.tactileSelection)
+            }
+            .padding(20)
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("장소 건너뛰기")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("취소") {
+                        dismiss()
+                    }
+                }
+            }
+        }
     }
 }
 

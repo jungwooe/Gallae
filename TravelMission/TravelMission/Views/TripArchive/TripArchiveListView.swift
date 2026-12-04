@@ -461,8 +461,8 @@ private struct TripArchiveCardRow: View {
 
                     Spacer(minLength: 0)
 
-                    // 하단 달성률 · 사진 수 · 진입 화살표
-                    HStack(spacing: 8) {
+                    // 하단 달성률 · 건너뜀 · 사진 수 · 진입 화살표
+                    HStack(spacing: 6) {
                         HStack(spacing: 4) {
                             Image(systemName: trip.completionPercentage == 100 ? "checkmark.circle.fill" : "flag.fill")
                                 .font(.caption2.weight(.semibold))
@@ -481,6 +481,20 @@ private struct TripArchiveCardRow: View {
                             Color(uiColor: .tertiarySystemGroupedBackground),
                             in: Capsule()
                         )
+
+                        if trip.skippedMissionCount > 0 {
+                            Text("건너뜀 \(trip.skippedMissionCount)")
+                                .font(.caption2.weight(.semibold))
+                                .fontDesign(.rounded)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Color(uiColor: .systemGray5),
+                                    in: Capsule()
+                                )
+                        }
 
                         HStack(spacing: 3) {
                             Image(systemName: "photo.fill")
@@ -517,7 +531,11 @@ private struct TripArchiveCardRow: View {
         }
         .buttonStyle(.tactileSelection)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(trip.title), \(trip.regionName), \(trip.formattedDate), 미션 \(trip.totalMissionCount)개 중 \(trip.completedMissionCount)개 완료")
+        .accessibilityLabel(
+            trip.skippedMissionCount > 0
+                ? "\(trip.title), \(trip.regionName), \(trip.formattedDate), 미션 \(trip.totalMissionCount)개 중 \(trip.completedMissionCount)개 완료, \(trip.skippedMissionCount)개 건너뜀"
+                : "\(trip.title), \(trip.regionName), \(trip.formattedDate), 미션 \(trip.totalMissionCount)개 중 \(trip.completedMissionCount)개 완료"
+        )
         .accessibilityHint("탭하면 여행 상세 일기장을 엽니다. 왼쪽으로 밀면 삭제할 수 있습니다.")
     }
 }

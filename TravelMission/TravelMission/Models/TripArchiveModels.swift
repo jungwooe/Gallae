@@ -27,6 +27,7 @@ final class ArchivedTrip {
     var totalDistanceKm: Double
     var totalMissionCount: Int
     var completedMissionCount: Int
+    var skippedMissionCount: Int = 0
 
     /// 대표 커버 사진의 로컬 상대 경로 (`TravelMissionMedia/{roomId}/{file}.jpg`)
     var coverPhotoRelativePath: String?
@@ -64,6 +65,7 @@ final class ArchivedTrip {
         totalDistanceKm: Double,
         totalMissionCount: Int,
         completedMissionCount: Int,
+        skippedMissionCount: Int = 0,
         coverPhotoRelativePath: String? = nil,
         coverPhotoRemoteURLString: String? = nil,
         recapVideoRelativePath: String? = nil,
@@ -90,6 +92,7 @@ final class ArchivedTrip {
         self.totalDistanceKm = totalDistanceKm
         self.totalMissionCount = totalMissionCount
         self.completedMissionCount = completedMissionCount
+        self.skippedMissionCount = skippedMissionCount
         self.coverPhotoRelativePath = coverPhotoRelativePath
         self.coverPhotoRemoteURLString = coverPhotoRemoteURLString
         self.recapVideoRelativePath = recapVideoRelativePath
@@ -107,7 +110,15 @@ final class ArchivedTrip {
     }
 
     var photoMissionRecords: [ArchivedMissionRecord] {
-        sortedMissionRecords.filter(\.hasPhoto)
+        sortedMissionRecords.filter { !$0.isSkipped && $0.hasPhoto }
+    }
+
+    var resolvedMissionCount: Int {
+        min(totalMissionCount, completedMissionCount + skippedMissionCount)
+    }
+
+    var isFullyResolved: Bool {
+        totalMissionCount > 0 && resolvedMissionCount >= totalMissionCount
     }
 
     var availableDayNumbers: [Int] {
@@ -140,7 +151,7 @@ final class ArchivedTrip {
 
     var completionRatio: Double {
         guard totalMissionCount > 0 else { return 0 }
-        return min(1.0, Double(completedMissionCount) / Double(totalMissionCount))
+        return min(1.0, Double(resolvedMissionCount) / Double(totalMissionCount))
     }
 
     var completionPercentage: Int {
@@ -232,10 +243,15 @@ final class ArchivedMissionRecord {
     var travelMinutesFromPrevious: Int
     var travelModeRawValue: String
     var missionContent: String
+    var statusRawValue: String = RoomMissionStatus.pending.rawValue
     var isCompleted: Bool
     var completedBy: String?
     var completedAt: Date?
+    var skipReason: String?
+    var skippedBy: String?
+    var skippedAt: Date?
     var aiComment: String?
+    var verificationModeRawValue: String?
 
     /// `MissionPhotoRecord.storageKey` (파일명 또는 향후 R2 Object Key)
     var photoStorageKey: String?
@@ -259,10 +275,15 @@ final class ArchivedMissionRecord {
         travelMinutesFromPrevious: Int = 0,
         travelModeRawValue: String = SegmentTravelMode.none.rawValue,
         missionContent: String,
+        statusRawValue: String? = nil,
         isCompleted: Bool,
         completedBy: String? = nil,
         completedAt: Date? = nil,
+        skipReason: String? = nil,
+        skippedBy: String? = nil,
+        skippedAt: Date? = nil,
         aiComment: String? = nil,
+        verificationModeRawValue: String? = nil,
         photoStorageKey: String? = nil,
         photoRelativePath: String? = nil,
         photoRemoteURLString: String? = nil,
@@ -280,14 +301,39 @@ final class ArchivedMissionRecord {
         self.travelMinutesFromPrevious = travelMinutesFromPrevious
         self.travelModeRawValue = travelModeRawValue
         self.missionContent = missionContent
-        self.isCompleted = isCompleted
-        self.completedBy = completedBy
-        self.completedAt = completedAt
-        self.aiComment = aiComment
-        self.photoStorageKey = photoStorageKey
-        self.photoRelativePath = photoRelativePath
-        self.photoRemoteURLString = photoRemoteURLString
+        let resolvedStatus: RoomMissionStatus = statusRawValue.flatMap(RoomMissionStatus.init(rawValue:))
+            ?? (isCompleted ? .completed : .pending)
+        self.statusRawValue = resolvedStatus.rawValue
+        self.isCompleted = (resolvedStatus == .completed)
+        self.completedBy = resolvedStatus == .completed ? completedBy : nil
+        self.completedAt = resolvedStatus == .completed ? completedAt : nil
+        self.skipReason = resolvedStatus == .skipped ? skipReason : nil
+        self.skippedBy = resolvedStatus == .skipped ? skippedBy : nil
+        self.skippedAt = resolvedStatus == .skipped ? skippedAt : nil
+        self.aiComment = resolvedStatus == .skipped ? nil : aiComment
+        self.verificationModeRawValue = resolvedStatus == .completed ? verificationModeRawValue : nil
+        self.photoStorageKey = resolvedStatus == .skipped ? nil : photoStorageKey
+        self.photoRelativePath = resolvedStatus == .skipped ? nil : photoRelativePath
+        self.photoRemoteURLString = resolvedStatus == .skipped ? nil : photoRemoteURLString
         self.trip = trip
+    }
+
+    var missionStatus: RoomMissionStatus {
+        if let parsed = RoomMissionStatus(rawValue: statusRawValue) {
+            if parsed == .pending && isCompleted {
+                return .completed
+            }
+            return parsed
+        }
+        return isCompleted ? .completed : .pending
+    }
+
+    var isSkipped: Bool {
+        missionStatus == .skipped
+    }
+
+    var isPhotoOnlyVerified: Bool {
+        verificationModeRawValue == MissionVerificationMode.photoOnly.rawValue
     }
 
     var category: PlaceCategory {
@@ -299,6 +345,7 @@ final class ArchivedMissionRecord {
     }
 
     var hasPhoto: Bool {
+        guard !isSkipped else { return false }
         let hasLocal = photoRelativePath.map { !$0.isEmpty } ?? false
         let hasRemote = photoRemoteURLString.map { !$0.isEmpty } ?? false
         return hasLocal || hasRemote
@@ -312,6 +359,11 @@ final class ArchivedMissionRecord {
     var formattedCompletedTime: String? {
         guard let completedAt else { return nil }
         return Self.timeFormatter.string(from: completedAt)
+    }
+
+    var formattedSkippedTime: String? {
+        guard let skippedAt else { return nil }
+        return Self.timeFormatter.string(from: skippedAt)
     }
 
     private static let timeFormatter: DateFormatter = {

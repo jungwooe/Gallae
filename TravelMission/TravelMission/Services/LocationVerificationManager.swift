@@ -2,13 +2,34 @@ import CoreLocation
 import Foundation
 import Observation
 
+#if DEBUG
+nonisolated enum DebugGPSSimulationMode: String, CaseIterable, Identifiable, Sendable {
+    case live
+    case withinRadius
+    case outOfRange
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .live: "실제 GPS"
+        case .withinRadius: "반경 내 도착"
+        case .outOfRange: "반경 밖(실내)"
+        }
+    }
+}
+#endif
+
 /// CoreLocation 기반 현장 반경(150m / 250m) 확인 매니저.
-/// 시뮬레이터 및 개발 테스트를 위한 '위치 시뮬레이션 허용' 디버그 토글을 지원합니다.
+/// 시뮬레이터 및 개발 테스트를 위한 위치 시뮬레이션(반경 내 도착 / 반경 밖 강제) 디버그 모드를 지원합니다.
 @Observable
 final class LocationVerificationManager: NSObject {
     private(set) var gpsState: GPSVerificationState = .idle
     private(set) var authorizationStatus: CLAuthorizationStatus
     var isLocationSimulationEnabled: Bool = false
+    #if DEBUG
+    var debugSimulationMode: DebugGPSSimulationMode = .live
+    #endif
 
     private let locationManager: CLLocationManager
     private var locationContinuation: CheckedContinuation<CLLocation, Error>?
@@ -25,8 +46,33 @@ final class LocationVerificationManager: NSObject {
 
     /// 현재 위치(또는 위치 시뮬레이션 좌표)가 목적지 반경 이내인지 검증합니다.
     func checkProximity(to target: MissionVerificationTarget) async {
+        #if DEBUG
+        if debugSimulationMode == .outOfRange {
+            // 대형 장소 허용 반경(250m)도 확실히 초과하는 약 420m 거리 좌표로 강제 시뮬레이션
+            let simulatedCoord = RouteCoordinatePoint(
+                lat: target.targetCoordinate.lat + 0.0032,
+                lng: target.targetCoordinate.lng + 0.0028
+            )
+            let simulatedDistance = distanceMeters(from: simulatedCoord, to: target.targetCoordinate)
+            gpsState = .outOfRange(
+                distanceMeters: simulatedDistance,
+                allowedRadiusMeters: target.allowedRadiusMeters,
+                coordinate: simulatedCoord,
+                isSimulated: true
+            )
+            return
+        }
+        #endif
+
         // 디버그 토글: 위치 시뮬레이션 허용 시 목적지 인근(약 18m) 좌표로 즉시 통과 처리
-        if isLocationSimulationEnabled {
+        let shouldSimulateWithinRadius: Bool
+        #if DEBUG
+        shouldSimulateWithinRadius = isLocationSimulationEnabled || debugSimulationMode == .withinRadius
+        #else
+        shouldSimulateWithinRadius = isLocationSimulationEnabled
+        #endif
+
+        if shouldSimulateWithinRadius {
             let simulatedCoord = RouteCoordinatePoint(
                 lat: target.targetCoordinate.lat + 0.00012,
                 lng: target.targetCoordinate.lng + 0.00011
@@ -85,7 +131,8 @@ final class LocationVerificationManager: NSObject {
                 gpsState = .outOfRange(
                     distanceMeters: meters,
                     allowedRadiusMeters: target.allowedRadiusMeters,
-                    coordinate: currentCoord
+                    coordinate: currentCoord,
+                    isSimulated: false
                 )
             }
         } catch {
@@ -95,8 +142,23 @@ final class LocationVerificationManager: NSObject {
 
     func setLocationSimulationEnabled(_ enabled: Bool, target: MissionVerificationTarget) async {
         isLocationSimulationEnabled = enabled
+        #if DEBUG
+        if enabled {
+            debugSimulationMode = .withinRadius
+        } else if debugSimulationMode == .withinRadius {
+            debugSimulationMode = .live
+        }
+        #endif
         await checkProximity(to: target)
     }
+
+    #if DEBUG
+    func setDebugSimulationMode(_ mode: DebugGPSSimulationMode, target: MissionVerificationTarget) async {
+        debugSimulationMode = mode
+        isLocationSimulationEnabled = (mode == .withinRadius)
+        await checkProximity(to: target)
+    }
+    #endif
 
     // MARK: - Private Helpers
 

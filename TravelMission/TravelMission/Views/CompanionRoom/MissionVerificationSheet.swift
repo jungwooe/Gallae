@@ -12,6 +12,8 @@ struct MissionVerificationSheet: View {
     @State private var locationManager = LocationVerificationManager()
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var preparedPhoto: PreparedMissionPhoto?
+    @State private var isPhotoOnlyFallbackActive = false
+    @State private var isPhotoOnlyPickerPresented = false
     @State private var isProcessingPhoto = false
     @State private var isVerifying = false
     @State private var verificationResult: MissionVerifyResponse?
@@ -29,6 +31,14 @@ struct MissionVerificationSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let haptics = HapticsManager.shared
+
+    private var isPhotoOnlyMode: Bool {
+        isPhotoOnlyFallbackActive && !locationManager.gpsState.isVerified
+    }
+
+    private var canProceedWithPhoto: Bool {
+        locationManager.gpsState.isVerified || isPhotoOnlyMode
+    }
 
     init(
         target: MissionVerificationTarget,
@@ -62,29 +72,51 @@ struct MissionVerificationSheet: View {
                             .offset(y: appeared ? 0 : 12)
                             .animation(staggerAnimation(index: 0), value: appeared)
 
-                        // 2. 1차 현장 GPS 반경 확인 카드 (+ 위치 시뮬레이션 디버그 토글)
+                        // 2. 1차 현장 GPS 반경 확인 카드 (+ 실내 사진 단독 인증 우회 + DEBUG GPS 시뮬레이션)
                         GPSProximityCheckCard(
                             target: target,
                             gpsState: locationManager.gpsState,
-                            isSimulationEnabled: Binding(
-                                get: { locationManager.isLocationSimulationEnabled },
-                                set: { newValue in
-                                    haptics.playSelectionTick()
-                                    Task {
-                                        await locationManager.setLocationSimulationEnabled(newValue, target: target)
-                                        if locationManager.gpsState.isVerified {
-                                            gpsLockBounceTrigger += 1
-                                            haptics.playGPSLocked()
-                                        }
-                                    }
-                                }
-                            ),
+                            isPhotoOnlyFallbackActive: isPhotoOnlyMode,
                             gpsLockBounceTrigger: gpsLockBounceTrigger,
                             onRefreshGPS: {
                                 haptics.playSelectionTick()
+                                withAnimation(uiPopSpring) {
+                                    isPhotoOnlyFallbackActive = false
+                                }
                                 Task {
                                     await runGPSCheck()
                                 }
+                            },
+                            onActivatePhotoOnlyFallback: {
+                                activatePhotoOnlyFallbackAndOpenPicker()
+                            },
+                            onCancelPhotoOnlyFallback: {
+                                haptics.playSelectionTick()
+                                withAnimation(uiPopSpring) {
+                                    isPhotoOnlyFallbackActive = false
+                                }
+                            },
+                            debugSimulationControls: {
+                                #if DEBUG
+                                DebugGPSSimulationSelector(
+                                    selectedMode: Binding(
+                                        get: { locationManager.debugSimulationMode },
+                                        set: { newMode in
+                                            haptics.playSelectionTick()
+                                            Task {
+                                                await locationManager.setDebugSimulationMode(newMode, target: target)
+                                                if locationManager.gpsState.isVerified {
+                                                    withAnimation(uiPopSpring) {
+                                                        isPhotoOnlyFallbackActive = false
+                                                    }
+                                                    gpsLockBounceTrigger += 1
+                                                    haptics.playGPSLocked()
+                                                }
+                                            }
+                                        }
+                                    )
+                                )
+                                #endif
                             }
                         )
                         .opacity(appeared ? 1 : 0)
@@ -109,7 +141,8 @@ struct MissionVerificationSheet: View {
                         } else {
                             // 2차 사진 선택 & 768x768 리사이징 프리뷰 카드
                             PhotoSelectionCard(
-                                isGPSVerified: locationManager.gpsState.isVerified,
+                                isUnlocked: canProceedWithPhoto,
+                                isPhotoOnlyFallback: isPhotoOnlyMode,
                                 preparedPhoto: preparedPhoto,
                                 isProcessingPhoto: isProcessingPhoto,
                                 selectedPhotoItem: $selectedPhotoItem,
@@ -138,7 +171,7 @@ struct MissionVerificationSheet: View {
                             } else if let errorInfo {
                                 FriendlyErrorBannerView(
                                     errorInfo: errorInfo,
-                                    onRetry: preparedPhoto != nil && locationManager.gpsState.isVerified ? {
+                                    onRetry: preparedPhoto != nil && canProceedWithPhoto ? {
                                         Task { await submitVerification() }
                                     } : nil,
                                     onDismiss: {
@@ -171,6 +204,7 @@ struct MissionVerificationSheet: View {
             }
             .animation(settleSpring, value: verificationResult)
             .animation(uiPopSpring, value: preparedPhoto != nil)
+            .animation(uiPopSpring, value: isPhotoOnlyMode)
             .navigationTitle("현장 미션 인증")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -180,6 +214,12 @@ struct MissionVerificationSheet: View {
                     }
                 }
             }
+            .photosPicker(
+                isPresented: $isPhotoOnlyPickerPresented,
+                selection: $selectedPhotoItem,
+                matching: .images,
+                photoLibrary: .shared()
+            )
             .fullScreenCover(isPresented: $showCameraPicker) {
                 CameraImagePicker { capturedImage in
                     Task {
@@ -210,7 +250,7 @@ struct MissionVerificationSheet: View {
     // MARK: - Subviews
 
     private var verifySubmitButton: some View {
-        let canSubmit = locationManager.gpsState.isVerified && preparedPhoto != nil && !isVerifying && !isProcessingPhoto
+        let canSubmit = canProceedWithPhoto && preparedPhoto != nil && !isVerifying && !isProcessingPhoto
 
         return Button {
             Task {
@@ -227,7 +267,7 @@ struct MissionVerificationSheet: View {
                     Text("AI가 미션 사진을 확인하고 있어요...")
                         .font(.headline)
                 } else {
-                    Image(systemName: "checkmark.shield.fill")
+                    Image(systemName: isPhotoOnlyMode ? "camera.aperture" : "checkmark.shield.fill")
                         .font(.body.weight(.semibold))
                         .accessibilityHidden(true)
 
@@ -239,7 +279,7 @@ struct MissionVerificationSheet: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 15)
             .background(
-                canSubmit ? Color.accentColor : Color(.tertiarySystemFill),
+                canSubmit ? (isPhotoOnlyMode ? Color.indigo : Color.accentColor) : Color(.tertiarySystemFill),
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
         }
@@ -249,19 +289,20 @@ struct MissionVerificationSheet: View {
     }
 
     private var submitButtonTitle: String {
-        if !locationManager.gpsState.isVerified {
+        if !canProceedWithPhoto {
             return "먼저 현장 GPS 반경을 확인해 주세요"
         }
         if preparedPhoto == nil {
-            return "인증 사진을 선택해 주세요"
+            return isPhotoOnlyMode ? "사진 단독 인증용 사진을 선택해 주세요" : "인증 사진을 선택해 주세요"
         }
         if MissionSoftLockPolicy.willTriggerSoftLockOnNextSubmit(
             gpsVerified: locationManager.gpsState.isVerified,
+            isPhotoOnlyFallback: isPhotoOnlyMode,
             consecutiveFailureCount: max(consecutiveAIFailureCount, verificationResult?.failureCount ?? 0)
         ) {
             return "3회차 신뢰 통과로 인증하기"
         }
-        return "AI 사진 미션 인증하기"
+        return isPhotoOnlyMode ? "사진만으로 AI 미션 인증하기" : "AI 사진 미션 인증하기"
     }
 
     // MARK: - Actions
@@ -269,9 +310,21 @@ struct MissionVerificationSheet: View {
     private func runGPSCheck() async {
         await locationManager.checkProximity(to: target)
         if locationManager.gpsState.isVerified {
+            withAnimation(uiPopSpring) {
+                isPhotoOnlyFallbackActive = false
+            }
             gpsLockBounceTrigger += 1
             haptics.playGPSLocked()
         }
+    }
+
+    private func activatePhotoOnlyFallbackAndOpenPicker() {
+        haptics.playSelectionTick()
+        withAnimation(uiPopSpring) {
+            isPhotoOnlyFallbackActive = true
+            errorInfo = nil
+        }
+        isPhotoOnlyPickerPresented = true
     }
 
     private func handleCameraButtonTap() {
@@ -327,10 +380,16 @@ struct MissionVerificationSheet: View {
     }
 
     private func submitVerification() async {
-        guard
-            let photo = preparedPhoto,
-            let currentCoord = locationManager.gpsState.currentCoordinate
-        else { return }
+        guard let photo = preparedPhoto else { return }
+        let usePhotoOnlyFallback = isPhotoOnlyMode
+        let currentCoord: RouteCoordinatePoint
+        if let measuredCoord = locationManager.gpsState.currentCoordinate {
+            currentCoord = measuredCoord
+        } else if usePhotoOnlyFallback {
+            currentCoord = target.targetCoordinate
+        } else {
+            return
+        }
 
         isVerifying = true
         errorInfo = nil
@@ -349,7 +408,8 @@ struct MissionVerificationSheet: View {
             targetLat: target.targetCoordinate.lat,
             targetLng: target.targetCoordinate.lng,
             imageBase64: photo.base64String,
-            mimeType: "image/jpeg"
+            mimeType: "image/jpeg",
+            photoOnlyFallback: usePhotoOnlyFallback
         )
 
         do {
@@ -496,14 +556,17 @@ private struct MissionTargetSummaryCard: View {
     }
 }
 
-// MARK: - 2. 1차 GPS 반경 확인 카드 (+ 위치 시뮬레이션 디버그 토글)
+// MARK: - 2. 1차 GPS 반경 확인 카드 (+ 실내 사진 단독 인증 우회 + DEBUG 시뮬레이터 토글)
 
-private struct GPSProximityCheckCard: View {
+private struct GPSProximityCheckCard<DebugContent: View>: View {
     let target: MissionVerificationTarget
     let gpsState: GPSVerificationState
-    @Binding var isSimulationEnabled: Bool
+    let isPhotoOnlyFallbackActive: Bool
     let gpsLockBounceTrigger: Int
     let onRefreshGPS: () -> Void
+    let onActivatePhotoOnlyFallback: () -> Void
+    let onCancelPhotoOnlyFallback: () -> Void
+    @ViewBuilder let debugSimulationControls: () -> DebugContent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -576,6 +639,85 @@ private struct GPSProximityCheckCard: View {
                 }
             }
 
+            // 1차 GPS 반경 초과 시: 실내 사진 단독 인증 우회 보조 버튼 조건부 노출
+            if gpsState.isOutOfRange {
+                if isPhotoOnlyFallbackActive {
+                    HStack(spacing: 10) {
+                        Image(systemName: "camera.aperture")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.indigo)
+                            .accessibilityHidden(true)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("사진 단독 인증 모드 활성화됨")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.indigo)
+
+                            Text("GPS 반경 검증을 우회하고 선택한 사진으로 AI 인증을 진행해요.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button("해제", action: onCancelPhotoOnlyFallback)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                            .buttonStyle(.plain)
+                    }
+                    .padding(12)
+                    .background(
+                        Color.indigo.opacity(0.09),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.indigo.opacity(0.24), lineWidth: 1)
+                    }
+                    .transition(.opacity)
+                } else {
+                    Button(action: onActivatePhotoOnlyFallback) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "camera.aperture")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.indigo)
+                                .accessibilityHidden(true)
+
+                            Text("실내라서 GPS가 안 잡혀요 (사진만으로 인증)")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.indigo)
+                                .multilineTextAlignment(.leading)
+
+                            Spacer(minLength: 4)
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.indigo.opacity(0.75))
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            Color.indigo.opacity(0.09),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Color.indigo.opacity(0.25), lineWidth: 1)
+                        }
+                    }
+                    .buttonStyle(.tactileSelection)
+                    .accessibilityLabel("실내라서 GPS가 안 잡혀요, 사진만으로 인증하기")
+                    .accessibilityHint("사진 보관함을 바로 열어 사진 단독 AI 인증을 진행합니다.")
+                    .transition(.opacity)
+                }
+            }
+
             if case .permissionDenied = gpsState,
                let settingsURL = URL(string: UIApplication.openSettingsURLString) {
                 Link(destination: settingsURL) {
@@ -585,36 +727,7 @@ private struct GPSProximityCheckCard: View {
                 }
             }
 
-            // 시뮬레이터 테스트용 '위치 시뮬레이션 허용' 디버그 토글
-            HStack(spacing: 10) {
-                Image(systemName: "location.viewfinder")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isSimulationEnabled ? Color.accentColor : .secondary)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("현장 도착 미리 체험")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.primary)
-
-                    Text("목적지 반경 내 도착 상태로 미션을 미리 체험해 보세요")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 6)
-
-                Toggle("현장 도착 미리 체험", isOn: $isSimulationEnabled)
-                    .labelsHidden()
-                    .tint(Color.accentColor)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                Color(.tertiarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
+            debugSimulationControls()
         }
         .padding(16)
         .background(
@@ -625,36 +738,48 @@ private struct GPSProximityCheckCard: View {
             if gpsState.isVerified {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .strokeBorder(Color.green.opacity(0.32), lineWidth: 1.5)
+            } else if isPhotoOnlyFallbackActive {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.indigo.opacity(0.30), lineWidth: 1.5)
             }
         }
     }
 
     private var statusTintColor: Color {
+        if isPhotoOnlyFallbackActive {
+            return .indigo
+        }
         switch gpsState {
-        case .withinRadius: .green
-        case .outOfRange, .permissionDenied, .unavailable: .orange
-        case .idle, .checking: .accentColor
+        case .withinRadius: return .green
+        case .outOfRange, .permissionDenied, .unavailable: return .orange
+        case .idle, .checking: return .accentColor
         }
     }
 
     private var statusIconName: String {
+        if isPhotoOnlyFallbackActive {
+            return "camera.aperture"
+        }
         switch gpsState {
-        case .withinRadius: "checkmark.circle.fill"
-        case .outOfRange: "location.slash.fill"
-        case .permissionDenied: "hand.raised.fill"
-        case .unavailable: "exclamationmark.triangle.fill"
-        case .idle, .checking: "location.fill"
+        case .withinRadius: return "checkmark.circle.fill"
+        case .outOfRange: return "location.slash.fill"
+        case .permissionDenied: return "hand.raised.fill"
+        case .unavailable: return "exclamationmark.triangle.fill"
+        case .idle, .checking: return "location.fill"
         }
     }
 
     private var statusHeadline: String {
+        if isPhotoOnlyFallbackActive {
+            return "실내 사진 단독 인증 진행 중"
+        }
         switch gpsState {
         case .idle, .checking:
             return "현재 위치 반경 측정 중..."
         case .withinRadius(_, _, _, let simulated):
-            return simulated ? "현장 도착 확인 (체험 모드)" : "현장 반경 내 도착 확인!"
-        case .outOfRange:
-            return "아직 목적지 반경 밖이에요"
+            return simulated ? "현장 도착 확인 (시뮬레이션)" : "현장 반경 내 도착 확인!"
+        case .outOfRange(_, _, _, let simulated):
+            return simulated ? "목적지 반경 밖 (시뮬레이션)" : "아직 목적지 반경 밖이에요"
         case .permissionDenied:
             return "위치 접근 권한이 꺼져 있어요"
         case .unavailable:
@@ -663,17 +788,20 @@ private struct GPSProximityCheckCard: View {
     }
 
     private var statusSubtitle: String {
+        if isPhotoOnlyFallbackActive {
+            return "실내 GPS 오차를 우회해 선택한 사진만으로 AI 인증을 진행할 수 있어요."
+        }
         switch gpsState {
         case .idle, .checking:
             return "현재 위치에서 목적지까지의 거리를 확인하고 있어요."
         case .withinRadius(_, let allowed, _, let simulated):
             return simulated
-                ? "위치 체험 모드로 \(allowed)m 이내 도착이 확인되었어요."
+                ? "디버그 위치 시뮬레이션으로 \(allowed)m 이내 도착이 확인되었어요."
                 : "허용 반경 \(allowed)m 이내에 있어요. 이제 인증 사진을 올려주세요!"
-        case .outOfRange(_, let allowed, _):
-            return "반경 \(allowed)m 이내로 이동하거나 아래 체험 모드를 켜주세요."
+        case .outOfRange(_, let allowed, _, _):
+            return "허용 반경 \(allowed)m를 초과했어요. 실내라면 아래 버튼으로 사진만으로 인증할 수 있어요."
         case .permissionDenied:
-            return "설정에서 '앱을 사용하는 동안' 위치 권한을 허용하거나 아래 체험 모드를 켜주세요."
+            return "설정에서 '앱을 사용하는 동안' 위치 권한을 허용해 주세요."
         case .unavailable(let reason):
             return reason
         }
@@ -687,10 +815,87 @@ private struct GPSProximityCheckCard: View {
     }
 }
 
+#if DEBUG
+private struct DebugGPSSimulationSelector: View {
+    @Binding var selectedMode: DebugGPSSimulationMode
+    @Namespace private var modeNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("DEBUG")
+                    .font(.caption2.weight(.black))
+                    .fontDesign(.monospaced)
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.16), in: Capsule())
+
+                Text("시뮬레이터 GPS 강제 전환")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.primary)
+
+                Spacer()
+            }
+
+            HStack(spacing: 6) {
+                ForEach(DebugGPSSimulationMode.allCases) { mode in
+                    let isSelected = selectedMode == mode
+                    Button {
+                        withAnimation(
+                            reduceMotion
+                                ? .easeOut(duration: 0.14)
+                                : .spring(response: 0.35, dampingFraction: 0.70)
+                        ) {
+                            selectedMode = mode
+                        }
+                    } label: {
+                        Text(mode.title)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(isSelected ? .white : .primary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(tintColor(for: mode))
+                                        .matchedGeometryEffect(id: "debugGPSMode", in: modeNS)
+                                } else {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(Color(.secondarySystemGroupedBackground))
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("디버그 GPS 모드 \(mode.title)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            Color(.tertiarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+    }
+
+    private func tintColor(for mode: DebugGPSSimulationMode) -> Color {
+        switch mode {
+        case .live: .accentColor
+        case .withinRadius: .green
+        case .outOfRange: .orange
+        }
+    }
+}
+#endif
+
 // MARK: - 3. 2차 사진 선택 & 최대 768x768 리사이즈 프리뷰 카드
 
 private struct PhotoSelectionCard: View {
-    let isGPSVerified: Bool
+    let isUnlocked: Bool
+    let isPhotoOnlyFallback: Bool
     let preparedPhoto: PreparedMissionPhoto?
     let isProcessingPhoto: Bool
     @Binding var selectedPhotoItem: PhotosPickerItem?
@@ -703,14 +908,26 @@ private struct PhotoSelectionCard: View {
                 Text("STEP 2")
                     .font(.caption2.weight(.bold).smallCaps())
                     .fontDesign(.rounded)
-                    .foregroundStyle(isGPSVerified ? .white : Color(.secondaryLabel))
+                    .foregroundStyle(isUnlocked ? .white : Color(.secondaryLabel))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(isGPSVerified ? Color.accentColor : Color(.tertiarySystemFill), in: Capsule())
+                    .background(
+                        isUnlocked ? (isPhotoOnlyFallback ? Color.indigo : Color.accentColor) : Color(.tertiarySystemFill),
+                        in: Capsule()
+                    )
 
                 Text("미션 인증 사진 선택")
                     .font(.subheadline.weight(.bold))
-                    .foregroundStyle(isGPSVerified ? .primary : .secondary)
+                    .foregroundStyle(isUnlocked ? .primary : .secondary)
+
+                if isPhotoOnlyFallback {
+                    Text("사진 단독")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.indigo)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.indigo.opacity(0.12), in: Capsule())
+                }
 
                 Spacer()
 
@@ -768,13 +985,17 @@ private struct PhotoSelectionCard: View {
                 }
             } else {
                 VStack(spacing: 8) {
-                    Image(systemName: "camera.viewfinder")
+                    Image(systemName: isPhotoOnlyFallback ? "camera.aperture" : "camera.viewfinder")
                         .font(.largeTitle)
                         .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(isGPSVerified ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(isUnlocked ? (isPhotoOnlyFallback ? Color.indigo : Color.accentColor) : Color.secondary)
                         .accessibilityHidden(true)
 
-                    Text(isGPSVerified ? "현장 사진을 촬영하거나 보관함에서 선택해 주세요" : "GPS 반경 확인이 완료되면 사진을 올릴 수 있어요")
+                    Text(
+                        isPhotoOnlyFallback
+                            ? "실내 사진 단독 인증을 위해 현장 사진을 선택해 주세요"
+                            : (isUnlocked ? "현장 사진을 촬영하거나 보관함에서 선택해 주세요" : "GPS 반경 확인이 완료되면 사진을 올릴 수 있어요")
+                    )
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -796,16 +1017,18 @@ private struct PhotoSelectionCard: View {
                 Button(action: onTapCamera) {
                     Label("카메라 촬영", systemImage: "camera.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isGPSVerified ? Color.accentColor : .secondary)
+                        .foregroundStyle(isUnlocked ? (isPhotoOnlyFallback ? Color.indigo : Color.accentColor) : .secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                         .background(
-                            isGPSVerified ? Color.accentColor.opacity(0.12) : Color(.tertiarySystemGroupedBackground),
+                            isUnlocked
+                                ? (isPhotoOnlyFallback ? Color.indigo.opacity(0.12) : Color.accentColor.opacity(0.12))
+                                : Color(.tertiarySystemGroupedBackground),
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                         )
                 }
                 .buttonStyle(.tactileSelection)
-                .disabled(!isGPSVerified || isProcessingPhoto)
+                .disabled(!isUnlocked || isProcessingPhoto)
 
                 PhotosPicker(
                     selection: $selectedPhotoItem,
@@ -814,16 +1037,18 @@ private struct PhotoSelectionCard: View {
                 ) {
                     Label("사진 보관함", systemImage: "photo.on.rectangle.angled")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isGPSVerified ? Color.accentColor : .secondary)
+                        .foregroundStyle(isUnlocked ? (isPhotoOnlyFallback ? Color.indigo : Color.accentColor) : .secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                         .background(
-                            isGPSVerified ? Color.accentColor.opacity(0.12) : Color(.tertiarySystemGroupedBackground),
+                            isUnlocked
+                                ? (isPhotoOnlyFallback ? Color.indigo.opacity(0.12) : Color.accentColor.opacity(0.12))
+                                : Color(.tertiarySystemGroupedBackground),
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                         )
                 }
                 .buttonStyle(.tactileSelection)
-                .disabled(!isGPSVerified || isProcessingPhoto)
+                .disabled(!isUnlocked || isProcessingPhoto)
             }
         }
         .padding(16)
@@ -831,7 +1056,7 @@ private struct PhotoSelectionCard: View {
             Color(.secondarySystemGroupedBackground),
             in: RoundedRectangle(cornerRadius: 20, style: .continuous)
         )
-        .opacity(isGPSVerified ? 1.0 : 0.72)
+        .opacity(isUnlocked ? 1.0 : 0.72)
     }
 }
 
@@ -839,6 +1064,10 @@ private struct PhotoSelectionCard: View {
 
 private struct VerificationFeedbackCard: View {
     let result: MissionVerifyResponse
+
+    private var isSoftLockEligible: Bool {
+        result.gpsVerified || result.verificationMode == .photoOnly
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -854,7 +1083,7 @@ private struct VerificationFeedbackCard: View {
 
                 Spacer()
 
-                if result.gpsVerified {
+                if isSoftLockEligible {
                     Text("시도 \(result.failureCount)/3")
                         .font(.caption2.weight(.bold))
                         .fontDesign(.rounded)
@@ -866,12 +1095,21 @@ private struct VerificationFeedbackCard: View {
                 }
             }
 
+            if result.verificationMode == .photoOnly {
+                Label("사진 단독 인증", systemImage: "camera.aperture")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.indigo)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.indigo.opacity(0.12), in: Capsule())
+            }
+
             Text(result.comment)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if result.gpsVerified {
+            if isSoftLockEligible {
                 HStack(spacing: 6) {
                     Image(systemName: "heart.text.square.fill")
                         .font(.caption)
@@ -880,7 +1118,9 @@ private struct VerificationFeedbackCard: View {
 
                     Text(
                         result.failureCount >= 2
-                            ? "다음 3회차 제출에서는 현장 GPS를 신뢰해 자동 통과 처리돼요!"
+                            ? (result.verificationMode == .photoOnly
+                                ? "다음 3회차 제출에서는 사진 단독 인증을 신뢰해 자동 통과 처리돼요!"
+                                : "다음 3회차 제출에서는 현장 GPS를 신뢰해 자동 통과 처리돼요!")
                             : "AI 판별이 2회 연속 실패하면 3회차에는 신뢰 통과로 자동 인증돼요."
                     )
                     .font(.caption2)
@@ -935,19 +1175,30 @@ private struct VerificationPassedCard: View {
                 value: badgePopped
             )
 
-            VStack(spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(result.softLockApplied ? "현장 신뢰 통과 완료!" : "미션 인증 통과!")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.primary)
+            VStack(spacing: 8) {
+                Text(result.softLockApplied ? "현장 신뢰 통과 완료!" : "미션 인증 통과!")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
 
-                    if result.softLockApplied {
-                        Text("3회차 자동 통과")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.green)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.green.opacity(0.14), in: Capsule())
+                if result.softLockApplied || result.verificationMode == .photoOnly {
+                    HStack(spacing: 6) {
+                        if result.verificationMode == .photoOnly {
+                            Label("사진 단독 인증", systemImage: "camera.aperture")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.indigo)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.indigo.opacity(0.13), in: Capsule())
+                        }
+
+                        if result.softLockApplied {
+                            Text("3회차 자동 통과")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.green.opacity(0.14), in: Capsule())
+                        }
                     }
                 }
 

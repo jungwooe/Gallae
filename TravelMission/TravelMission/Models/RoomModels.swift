@@ -130,6 +130,46 @@ nonisolated struct RoomMember: Identifiable, Codable, Hashable, Sendable {
 
 // MARK: - room_missions 테이블 매핑 모델
 
+nonisolated enum RoomMissionStatus: String, Codable, Hashable, Sendable {
+    case pending
+    case completed
+    case skipped
+
+    var badgeTitle: String {
+        switch self {
+        case .pending: "진행 대기"
+        case .completed: "완료"
+        case .skipped: "건너뜀"
+        }
+    }
+}
+
+nonisolated enum MissionSkipReason: String, CaseIterable, Identifiable, Sendable {
+    case closedOrWaiting = "휴무/웨이팅"
+    case scheduleChange = "일정 변경"
+    case other = "기타"
+
+    var id: String { rawValue }
+
+    var title: String { rawValue }
+
+    var subtitle: String {
+        switch self {
+        case .closedOrWaiting: "영업 휴무이거나 대기 줄이 길어 방문이 어려워요"
+        case .scheduleChange: "컨디션이나 날씨에 맞춰 동선을 유연하게 바꿨어요"
+        case .other: "다른 사유로 이번 장소는 건너뛰고 다음으로 이동해요"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .closedOrWaiting: "clock.badge.exclamationmark"
+        case .scheduleChange: "calendar.badge.clock"
+        case .other: "ellipsis.circle"
+        }
+    }
+}
+
 nonisolated struct RoomMission: Identifiable, Codable, Hashable, Sendable {
     let id: UUID
     let roomId: UUID
@@ -139,9 +179,60 @@ nonisolated struct RoomMission: Identifiable, Codable, Hashable, Sendable {
     let placeName: String
     let category: PlaceCategory
     let missionContent: String
-    var isCompleted: Bool
+    var status: RoomMissionStatus
+    var isCompleted: Bool {
+        didSet {
+            if isCompleted {
+                status = .completed
+                skipReason = nil
+                skippedBy = nil
+                skippedAt = nil
+            } else if status == .completed {
+                status = .pending
+            }
+        }
+    }
     var completedBy: String?
     var completedAt: Date?
+    var skipReason: String?
+    var skippedBy: String?
+    var skippedAt: Date?
+
+    init(
+        id: UUID,
+        roomId: UUID,
+        dayNumber: Int,
+        stopOrder: Int,
+        placeId: String,
+        placeName: String,
+        category: PlaceCategory,
+        missionContent: String,
+        status: RoomMissionStatus? = nil,
+        isCompleted: Bool = false,
+        completedBy: String? = nil,
+        completedAt: Date? = nil,
+        skipReason: String? = nil,
+        skippedBy: String? = nil,
+        skippedAt: Date? = nil
+    ) {
+        self.id = id
+        self.roomId = roomId
+        self.dayNumber = dayNumber
+        self.stopOrder = stopOrder
+        self.placeId = placeId
+        self.placeName = placeName
+        self.category = category
+        self.missionContent = missionContent
+
+        let resolvedStatus = status ?? (isCompleted ? .completed : .pending)
+        self.status = resolvedStatus
+        self.isCompleted = (resolvedStatus == .completed)
+        self.completedBy = resolvedStatus == .completed ? completedBy : nil
+        self.completedAt = resolvedStatus == .completed ? completedAt : nil
+        self.skipReason = resolvedStatus == .skipped ? skipReason : nil
+        self.skippedBy = resolvedStatus == .skipped ? skippedBy : nil
+        self.skippedAt = resolvedStatus == .skipped ? skippedAt : nil
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -152,14 +243,92 @@ nonisolated struct RoomMission: Identifiable, Codable, Hashable, Sendable {
         case placeName = "place_name"
         case category
         case missionContent = "mission_content"
+        case status
         case isCompleted = "is_completed"
         case completedBy = "completed_by"
         case completedAt = "completed_at"
+        case skipReason = "skip_reason"
+        case skippedBy = "skipped_by"
+        case skippedAt = "skipped_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.roomId = try container.decode(UUID.self, forKey: .roomId)
+        self.dayNumber = try container.decode(Int.self, forKey: .dayNumber)
+        self.stopOrder = try container.decode(Int.self, forKey: .stopOrder)
+        self.placeId = try container.decode(String.self, forKey: .placeId)
+        self.placeName = try container.decode(String.self, forKey: .placeName)
+        self.category = try container.decodeIfPresent(PlaceCategory.self, forKey: .category) ?? .attraction
+        self.missionContent = try container.decode(String.self, forKey: .missionContent)
+
+        let rawIsCompleted = try container.decodeIfPresent(Bool.self, forKey: .isCompleted) ?? false
+        let rawStatus = try container.decodeIfPresent(RoomMissionStatus.self, forKey: .status)
+        let resolvedStatus: RoomMissionStatus = rawStatus ?? (rawIsCompleted ? .completed : .pending)
+
+        self.status = resolvedStatus
+        self.isCompleted = (resolvedStatus == .completed)
+        self.completedBy = resolvedStatus == .completed
+            ? try container.decodeIfPresent(String.self, forKey: .completedBy)
+            : nil
+        self.completedAt = resolvedStatus == .completed
+            ? try container.decodeIfPresent(Date.self, forKey: .completedAt)
+            : nil
+        self.skipReason = resolvedStatus == .skipped
+            ? try container.decodeIfPresent(String.self, forKey: .skipReason)
+            : nil
+        self.skippedBy = resolvedStatus == .skipped
+            ? try container.decodeIfPresent(String.self, forKey: .skippedBy)
+            : nil
+        self.skippedAt = resolvedStatus == .skipped
+            ? try container.decodeIfPresent(Date.self, forKey: .skippedAt)
+            : nil
+    }
+
+    var isSkipped: Bool {
+        status == .skipped
+    }
+
+    var isPending: Bool {
+        status == .pending
+    }
+
+    var isResolved: Bool {
+        status == .completed || status == .skipped
     }
 
     var formattedCompletedTime: String? {
         guard let completedAt else { return nil }
         return Self.timeFormatter.string(from: completedAt)
+    }
+
+    var formattedSkippedTime: String? {
+        guard let skippedAt else { return nil }
+        return Self.timeFormatter.string(from: skippedAt)
+    }
+
+    /// `skipped` 상태로 일관되게 전환한 사본을 반환합니다.
+    func markedSkipped(reason: String?, skippedBy: String?, at date: Date = Date()) -> RoomMission {
+        let cleanedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedActor = skippedBy?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return RoomMission(
+            id: id,
+            roomId: roomId,
+            dayNumber: dayNumber,
+            stopOrder: stopOrder,
+            placeId: placeId,
+            placeName: placeName,
+            category: category,
+            missionContent: missionContent,
+            status: .skipped,
+            isCompleted: false,
+            completedBy: nil,
+            completedAt: nil,
+            skipReason: (cleanedReason?.isEmpty == false) ? cleanedReason : nil,
+            skippedBy: (cleanedActor?.isEmpty == false) ? cleanedActor : nil,
+            skippedAt: date
+        )
     }
 
     private static let timeFormatter: DateFormatter = {
@@ -168,6 +337,54 @@ nonisolated struct RoomMission: Identifiable, Codable, Hashable, Sendable {
         formatter.dateFormat = "HH:mm"
         return formatter
     }()
+}
+
+// MARK: - 미션 진행률 및 여행 완료·리캡 진입 판정 계산기
+
+nonisolated struct RoomMissionProgressSummary: Equatable, Sendable {
+    let totalCount: Int
+    let completedCount: Int
+    let skippedCount: Int
+    let pendingCount: Int
+
+    var resolvedCount: Int {
+        completedCount + skippedCount
+    }
+
+    var progressRatio: Double {
+        guard totalCount > 0 else { return 0 }
+        return min(1.0, Double(resolvedCount) / Double(totalCount))
+    }
+
+    var progressPercentage: Int {
+        Int((progressRatio * 100).rounded())
+    }
+
+    /// 모든 미션이 `completed` 또는 `skipped` 처리되면(남은 `pending == 0`) 완료로 판정합니다.
+    var isFullyResolved: Bool {
+        totalCount > 0 && pendingCount == 0
+    }
+
+    var isTripCompleted: Bool {
+        isFullyResolved
+    }
+
+    var canEnterRecap: Bool {
+        isTripCompleted
+    }
+
+    static func evaluate(missions: [RoomMission]) -> RoomMissionProgressSummary {
+        let total = missions.count
+        let completed = missions.filter(\.isCompleted).count
+        let skipped = missions.filter(\.isSkipped).count
+        let pending = max(0, total - completed - skipped)
+        return RoomMissionProgressSummary(
+            totalCount: total,
+            completedCount: completed,
+            skippedCount: skipped,
+            pendingCount: pending
+        )
+    }
 }
 
 // MARK: - 방 입장 / 생성 완료 세션 모델

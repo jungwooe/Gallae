@@ -15,6 +15,12 @@ protocol RoomServicing: Sendable {
         isCompleted: Bool,
         completedBy: String?
     ) async throws -> RoomMission
+    func skipMission(
+        roomCode: String,
+        mission: RoomMission,
+        reason: String?,
+        skippedBy: String?
+    ) async throws -> RoomMission
 
     func subscribe(roomId: UUID) -> AsyncStream<RoomRealtimeEvent>
 
@@ -66,6 +72,7 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
     static let shared = CompanionRoomService()
 
     private let config: SupabaseConfig
+    private let apiBaseURLString: String
     private let session: URLSession
     private let mockStore: MockRoomStore
 
@@ -73,10 +80,17 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
 
     init(
         config: SupabaseConfig = .loadFromEnvironment(),
+        apiBaseURLString: String? = nil,
         session: URLSession = .shared,
         mockStore: MockRoomStore = .shared
     ) {
         self.config = config
+        let envBase = ProcessInfo.processInfo.environment["API_BASE_URL"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBase = apiBaseURLString
+            ?? (envBase?.isEmpty == false ? envBase : nil)
+            ?? "http://127.0.0.1:8000"
+        self.apiBaseURLString = resolvedBase.hasSuffix("/") ? String(resolvedBase.dropLast()) : resolvedBase
         self.session = session
         self.mockStore = mockStore
         print("[Supabase] 설정 초기화: \(config.debugSummary)")
@@ -163,6 +177,45 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
             isCompleted: isCompleted,
             completedBy: actor,
             completedAt: now
+        )
+    }
+
+    func skipMission(
+        roomCode: String,
+        mission: RoomMission,
+        reason: String?,
+        skippedBy: String?
+    ) async throws -> RoomMission {
+        let cleanedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedReason = (cleanedReason?.isEmpty == false) ? cleanedReason : nil
+        let cleanedActor = skippedBy?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedActor = (cleanedActor?.isEmpty == false) ? cleanedActor : nil
+
+        if config.isConfigured {
+            do {
+                return try await postBackendSkipMission(
+                    roomCode: roomCode,
+                    missionId: mission.id,
+                    reason: resolvedReason,
+                    skippedBy: resolvedActor
+                )
+            } catch {
+                // 백엔드 FastAPI 서버가 일시적으로 꺼져 있어도 Supabase Realtime 동기화가 끊기지 않도록 PostgREST로 폴백
+                print("[RoomSkip] 백엔드 skip API 폴백 -> Supabase PostgREST 직접 PATCH: \(error.localizedDescription)")
+                return try await patchSupabaseSkippedMission(
+                    missionId: mission.id,
+                    reason: resolvedReason,
+                    skippedBy: resolvedActor,
+                    skippedAt: Date()
+                )
+            }
+        }
+
+        return await mockStore.skipMission(
+            mission: mission,
+            reason: resolvedReason,
+            skippedBy: resolvedActor,
+            skippedAt: Date()
         )
     }
 
@@ -477,6 +530,55 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
         return try await perform(request, as: [RoomMission].self)
     }
 
+    private func postBackendSkipMission(
+        roomCode: String,
+        missionId: UUID,
+        reason: String?,
+        skippedBy: String?
+    ) async throws -> RoomMission {
+        let sanitizedCode = TravelRoom.sanitizeInviteCode(roomCode)
+        guard sanitizedCode.count == 6 else {
+            throw CompanionRoomError.invalidInviteCode
+        }
+        guard let url = URL(
+            string: "\(apiBaseURLString)/api/rooms/\(sanitizedCode)/missions/\(missionId.uuidString.lowercased())/skip"
+        ) else {
+            throw CompanionRoomError.invalidRequest
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 8.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let bodyPayload = BackendSkipMissionRequest(reason: reason, skippedBy: skippedBy)
+        request.httpBody = try SupabaseJSONCodec.encoder.encode(bodyPayload)
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let urlError as URLError where urlError.code == .timedOut {
+            throw CompanionRoomError.timedOut
+        } catch {
+            throw CompanionRoomError.networkUnavailable
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw CompanionRoomError.temporarySupabaseOutage
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let bodyText = String(data: data, encoding: .utf8) ?? ""
+            if http.statusCode >= 500 || http.statusCode == 429 {
+                throw CompanionRoomError.temporarySupabaseOutage
+            }
+            throw CompanionRoomError.serverError(statusCode: http.statusCode, message: bodyText)
+        }
+
+        let decoded = try SupabaseJSONCodec.decoder.decode(BackendMissionStatusResponse.self, from: data)
+        return decoded.mission
+    }
+
     private func patchSupabaseMission(
         missionId: UUID,
         isCompleted: Bool,
@@ -484,9 +586,40 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
         completedAt: Date?
     ) async throws -> RoomMission {
         let payload = UpdateMissionPayload(
+            status: isCompleted ? .completed : .pending,
             isCompleted: isCompleted,
             completedBy: completedBy,
             completedAt: completedAt
+        )
+        let request = try makeSupabaseRequest(
+            path: "room_missions",
+            queryItems: [
+                URLQueryItem(name: "id", value: "eq.\(missionId.uuidString.lowercased())"),
+                URLQueryItem(name: "select", value: "*")
+            ],
+            method: "PATCH",
+            prefer: "return=representation",
+            body: try SupabaseJSONCodec.encoder.encode(payload)
+        )
+        let updated = try await perform(request, as: [RoomMission].self)
+        guard let first = updated.first else {
+            throw CompanionRoomError.serverError(statusCode: 404, message: "대상 미션을 찾지 못했습니다.")
+        }
+        return first
+    }
+
+    private func patchSupabaseSkippedMission(
+        missionId: UUID,
+        reason: String?,
+        skippedBy: String?,
+        skippedAt: Date
+    ) async throws -> RoomMission {
+        let payload = SkipMissionPatchPayload(
+            status: .skipped,
+            isCompleted: false,
+            skipReason: reason,
+            skippedBy: skippedBy,
+            skippedAt: skippedAt
         )
         let request = try makeSupabaseRequest(
             path: "room_missions",
@@ -639,19 +772,45 @@ private nonisolated struct CreateMissionPayload: Encodable, Sendable {
     }
 }
 
+private nonisolated struct BackendSkipMissionRequest: Encodable, Sendable {
+    let reason: String?
+    let skippedBy: String?
+
+    enum CodingKeys: String, CodingKey {
+        case reason
+        case skippedBy = "skipped_by"
+    }
+}
+
+private nonisolated struct BackendMissionStatusResponse: Decodable, Sendable {
+    let roomCode: String
+    let mission: RoomMission
+
+    enum CodingKeys: String, CodingKey {
+        case roomCode = "room_code"
+        case mission
+    }
+}
+
 private nonisolated struct UpdateMissionPayload: Encodable, Sendable {
+    let status: RoomMissionStatus
     let isCompleted: Bool
     let completedBy: String?
     let completedAt: Date?
 
     enum CodingKeys: String, CodingKey {
+        case status
         case isCompleted = "is_completed"
         case completedBy = "completed_by"
         case completedAt = "completed_at"
+        case skipReason = "skip_reason"
+        case skippedBy = "skipped_by"
+        case skippedAt = "skipped_at"
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(status.rawValue, forKey: .status)
         try container.encode(isCompleted, forKey: .isCompleted)
         if let completedBy {
             try container.encode(completedBy, forKey: .completedBy)
@@ -663,6 +822,46 @@ private nonisolated struct UpdateMissionPayload: Encodable, Sendable {
         } else {
             try container.encodeNil(forKey: .completedAt)
         }
+        try container.encodeNil(forKey: .skipReason)
+        try container.encodeNil(forKey: .skippedBy)
+        try container.encodeNil(forKey: .skippedAt)
+    }
+}
+
+private nonisolated struct SkipMissionPatchPayload: Encodable, Sendable {
+    let status: RoomMissionStatus
+    let isCompleted: Bool
+    let skipReason: String?
+    let skippedBy: String?
+    let skippedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case isCompleted = "is_completed"
+        case completedBy = "completed_by"
+        case completedAt = "completed_at"
+        case skipReason = "skip_reason"
+        case skippedBy = "skipped_by"
+        case skippedAt = "skipped_at"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(status.rawValue, forKey: .status)
+        try container.encode(isCompleted, forKey: .isCompleted)
+        try container.encodeNil(forKey: .completedBy)
+        try container.encodeNil(forKey: .completedAt)
+        if let skipReason {
+            try container.encode(skipReason, forKey: .skipReason)
+        } else {
+            try container.encodeNil(forKey: .skipReason)
+        }
+        if let skippedBy {
+            try container.encode(skippedBy, forKey: .skippedBy)
+        } else {
+            try container.encodeNil(forKey: .skippedBy)
+        }
+        try container.encode(skippedAt, forKey: .skippedAt)
     }
 }
 
@@ -1017,9 +1216,31 @@ actor MockRoomStore {
         completedAt: Date?
     ) -> RoomMission {
         var updated = mission
+        updated.status = isCompleted ? .completed : .pending
         updated.isCompleted = isCompleted
-        updated.completedBy = completedBy
-        updated.completedAt = completedAt
+        updated.completedBy = isCompleted ? completedBy : nil
+        updated.completedAt = isCompleted ? completedAt : nil
+        updated.skipReason = nil
+        updated.skippedBy = nil
+        updated.skippedAt = nil
+
+        if var stored = roomsById[mission.roomId],
+           let idx = stored.missions.firstIndex(where: { $0.id == mission.id }) {
+            stored.missions[idx] = updated
+            roomsById[mission.roomId] = stored
+        }
+
+        broadcast(roomId: mission.roomId, event: .missionUpdated(updated))
+        return updated
+    }
+
+    func skipMission(
+        mission: RoomMission,
+        reason: String?,
+        skippedBy: String?,
+        skippedAt: Date
+    ) -> RoomMission {
+        let updated = mission.markedSkipped(reason: reason, skippedBy: skippedBy, at: skippedAt)
 
         if var stored = roomsById[mission.roomId],
            let idx = stored.missions.firstIndex(where: { $0.id == mission.id }) {
@@ -1116,6 +1337,20 @@ struct PreviewRoomService: RoomServicing {
             isCompleted: isCompleted,
             completedBy: isCompleted ? completedBy : nil,
             completedAt: isCompleted ? Date() : nil
+        )
+    }
+
+    func skipMission(
+        roomCode: String,
+        mission: RoomMission,
+        reason: String?,
+        skippedBy: String?
+    ) async throws -> RoomMission {
+        await MockRoomStore.shared.skipMission(
+            mission: mission,
+            reason: reason,
+            skippedBy: skippedBy,
+            skippedAt: Date()
         )
     }
 

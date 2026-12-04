@@ -20,8 +20,11 @@ uvicorn app.main:app --reload
 - `GET /api/routes/places`: 권역별 시드 장소 조회
 - `POST /api/routes/recommend`: Google OR-Tools 다일 AI 추천 동선 생성
 - `POST /api/routes/swap`: 단일 장소 최소 우회 교체
-- `POST /api/missions/verify`: GPS 반경 + Gemini 3.5 Flash-Lite AI 사진 미션 인증
+- `POST /api/missions/verify`: GPS 반경 + Gemini 3.5 Flash-Lite AI 사진 미션 인증 (`photo_only_fallback` 실내 우회 지원)
 - `GET /api/missions/pool`: 서울 5개 파일럿 권역 사진 미션 풀 조회
+- `GET /api/rooms/{room_code}/missions`: 동행자 방 미션 목록 및 진행률·리캡 진입 가능 여부 조회
+- `POST /api/rooms/{room_code}/missions/{mission_id}/skip`: 동행자 방 미션 건너뛰기(`skipped`) 전환
+- `PATCH /api/rooms/{room_code}/missions/{mission_id}/status`: 동행자 방 미션 상태(`pending`/`completed`/`skipped`) 전환
 - `GET /docs`: Swagger UI 문서
 
 ## TourAPI 4.0 여행지·미션 사전 적재(ETL) 파이프라인

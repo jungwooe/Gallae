@@ -1,12 +1,17 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool
 
 VerificationStage = Literal[
     "gps_failed",
     "ai_passed",
     "ai_failed",
     "soft_lock_passed",
+]
+
+VerificationMode = Literal[
+    "gps_and_photo",
+    "photo_only",
 ]
 
 
@@ -56,13 +61,28 @@ class MissionVerifyRequest(BaseModel):
         default="image/jpeg",
         description="이미지 MIME 타입 (기본 image/jpeg)",
     )
+    photo_only_fallback: bool = Field(
+        default=False,
+        description="실내 GPS 오차 시 1차 GPS 반경 검증을 우회하고 사진 단독 AI 판별로 진행할지 여부",
+    )
 
 
 class GeminiMissionJudgment(BaseModel):
     """Gemini 3.5 Flash-Lite 구조화 JSON 판별 응답 스키마."""
 
-    passed: bool = Field(..., description="미션 조건 부합 여부")
+    model_config = ConfigDict(populate_by_name=True)
+
+    approved: StrictBool = Field(
+        ...,
+        validation_alias=AliasChoices("approved", "passed"),
+        description="미션 대상·장소·키워드 부합 여부 (객관적으로 무관하거나 일상/임시 사진이면 반드시 false)",
+    )
     comment: str = Field(..., description="재치 있고 따뜻한 한국어 한 줄 코멘트")
+
+    @property
+    def passed(self) -> bool:
+        """기존 호출부와의 하위 호환성을 위한 별칭 프로퍼티."""
+        return self.approved
 
 
 class MissionVerifyResponse(BaseModel):
@@ -74,6 +94,10 @@ class MissionVerifyResponse(BaseModel):
     distance_meters: float = Field(..., ge=0.0, description="현재 위치와 목적지 사이 직선 거리(m)")
     allowed_radius_meters: int = Field(..., description="적용된 GPS 허용 반경(m): 기본 150m, 공원·대형 장소 250m")
     verification_stage: VerificationStage = Field(..., description="최종 판별 단계")
+    verification_mode: VerificationMode = Field(
+        default="gps_and_photo",
+        description="실제 적용된 인증 방식 (gps_and_photo: GPS+사진, photo_only: 실내 사진 단독 우회)",
+    )
     soft_lock_applied: bool = Field(
         default=False,
         description="AI 2회 연속 실패 후 3회차 신뢰 자동 통과 적용 여부",

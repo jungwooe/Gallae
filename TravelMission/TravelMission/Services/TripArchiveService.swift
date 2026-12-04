@@ -150,14 +150,20 @@ enum TripArchiveService {
         missions: [RoomMission],
         slides: [RecapSlideItem],
         verificationComments: [UUID: String],
+        verificationModes: [UUID: MissionVerificationMode] = [:],
         recapVideoURL: URL?,
         transition: RecapTransitionStyle?,
         musicTrack: RecapMusicTrack?,
         mediaStorage: any MissionMediaStoring,
         modelContext: ModelContext
     ) async throws -> ArchivedTrip {
-        // 1) 이미 로컬/원격 스토리지에 저장된 사진 레코드 불러오기
-        var persistedPhotos = (try? await mediaStorage.loadPhotoRecords(for: room.id)) ?? []
+        let skippedMissionIDs = Set(missions.filter(\.isSkipped).map(\.id))
+
+        // 1) 이미 로컬/원격 스토리지에 저장된 사진 레코드 불러오기 (skipped 미션은 자동 제외)
+        var persistedPhotos = RecapMediaFilter.eligiblePhotoRecords(
+            from: (try? await mediaStorage.loadPhotoRecords(for: room.id)) ?? [],
+            missions: missions
+        )
         var photoByMissionId: [UUID: MissionPhotoRecord] = [:]
         for record in persistedPhotos {
             photoByMissionId[record.missionId] = record
@@ -165,7 +171,7 @@ enum TripArchiveService {
 
         // 2) 슬라이드쇼에 포함되었지만 아직 디스크에 미저장된 엽서/스냅이 있다면
         //    MissionMediaStoring을 통해 파일로 보존해 기록함 상세에서도 안정적으로 표시
-        for slide in slides {
+        for slide in slides where !skippedMissionIDs.contains(slide.record.missionId) {
             if photoByMissionId[slide.record.missionId] == nil,
                let jpegData = slide.image.jpegData(compressionQuality: 0.84) {
                 if let saved = try? await mediaStorage.saveMissionPhoto(jpegData: jpegData, metadata: slide.record) {
@@ -223,18 +229,20 @@ enum TripArchiveService {
 
         for mission in sortedMissions {
             let stop = stopByKey["\(mission.dayNumber)#\(mission.placeId)"]
-            let photo = photoByMissionId[mission.id]
+            let photo = mission.isSkipped ? nil : photoByMissionId[mission.id]
             let relativePath = photo.map { LocalMissionMediaStorage.relativePath(roomId: $0.roomId, fileName: $0.storageKey) }
             let remoteURL = photo?.remoteURLString
 
-            if firstCoverRelativePath == nil, let relativePath, !relativePath.isEmpty {
-                firstCoverRelativePath = relativePath
-            }
-            if firstCoverRemoteURL == nil, let remoteURL, !remoteURL.isEmpty {
-                firstCoverRemoteURL = remoteURL
+            if !mission.isSkipped {
+                if firstCoverRelativePath == nil, let relativePath, !relativePath.isEmpty {
+                    firstCoverRelativePath = relativePath
+                }
+                if firstCoverRemoteURL == nil, let remoteURL, !remoteURL.isEmpty {
+                    firstCoverRemoteURL = remoteURL
+                }
             }
 
-            let comment = verificationComments[mission.id] ?? photo?.aiComment
+            let comment = mission.isSkipped ? nil : (verificationComments[mission.id] ?? photo?.aiComment)
             let record = ArchivedMissionRecord(
                 missionId: mission.id,
                 dayNumber: mission.dayNumber,
@@ -247,10 +255,15 @@ enum TripArchiveService {
                 travelMinutesFromPrevious: stop?.travelMinutesFromPrev ?? 0,
                 travelModeRawValue: (stop?.travelModeFromPrev ?? .none).rawValue,
                 missionContent: mission.missionContent,
+                statusRawValue: mission.status.rawValue,
                 isCompleted: mission.isCompleted,
-                completedBy: mission.completedBy ?? photo?.capturedBy,
-                completedAt: mission.completedAt ?? photo?.capturedAt,
+                completedBy: mission.isCompleted ? (mission.completedBy ?? photo?.capturedBy) : nil,
+                completedAt: mission.isCompleted ? (mission.completedAt ?? photo?.capturedAt) : nil,
+                skipReason: mission.skipReason,
+                skippedBy: mission.skippedBy,
+                skippedAt: mission.skippedAt,
                 aiComment: comment,
+                verificationModeRawValue: mission.isCompleted ? verificationModes[mission.id]?.rawValue : nil,
                 photoStorageKey: photo?.storageKey,
                 photoRelativePath: relativePath,
                 photoRemoteURLString: remoteURL
@@ -267,6 +280,7 @@ enum TripArchiveService {
 
         let tripTitle = "\(room.regionName) \(room.itinerary.duration.title)"
         let completedCount = sortedMissions.filter(\.isCompleted).count
+        let skippedCount = sortedMissions.filter(\.isSkipped).count
 
         if let existingTrip {
             existingTrip.title = tripTitle
@@ -285,6 +299,7 @@ enum TripArchiveService {
             existingTrip.totalDistanceKm = room.itinerary.totalDistanceKm
             existingTrip.totalMissionCount = sortedMissions.count
             existingTrip.completedMissionCount = completedCount
+            existingTrip.skippedMissionCount = skippedCount
             if let firstCoverRelativePath {
                 existingTrip.coverPhotoRelativePath = firstCoverRelativePath
             }
@@ -333,6 +348,7 @@ enum TripArchiveService {
                 totalDistanceKm: room.itinerary.totalDistanceKm,
                 totalMissionCount: sortedMissions.count,
                 completedMissionCount: completedCount,
+                skippedMissionCount: skippedCount,
                 coverPhotoRelativePath: firstCoverRelativePath,
                 coverPhotoRemoteURLString: firstCoverRemoteURL,
                 recapVideoRelativePath: videoRelativePath,

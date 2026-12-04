@@ -279,6 +279,26 @@ struct TripArchiveDetailView: View {
                         tint: .orange
                     )
                 }
+
+                if trip.skippedMissionCount > 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "forward.end.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+
+                        Text("건너뛴 장소 \(trip.skippedMissionCount)곳 포함 · 리캡 및 사진 그리드에서는 자동 제외되었어요.")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        Color(uiColor: .tertiarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    )
+                }
             }
             .padding(16)
             .background(
@@ -409,7 +429,9 @@ struct TripArchiveDetailView: View {
 
                             Text(
                                 trip.photoMissionRecords.isEmpty
-                                    ? "인증 사진이 저장된 여행에서 리캡 영상을 만들 수 있어요."
+                                    ? (trip.skippedMissionCount > 0
+                                        ? "건너뛴 장소 \(trip.skippedMissionCount)곳을 제외하면 완료된 인증 사진이 없어 리캡 영상을 만들 수 없어요."
+                                        : "인증 사진이 저장된 여행에서 리캡 영상을 만들 수 있어요.")
                                     : "저장된 인증 사진 \(trip.photoMissionRecords.count)장으로 지금 바로 리캡 MP4를 만들어 보관할 수 있어요."
                             )
                             .font(.caption)
@@ -769,17 +791,21 @@ private struct ArchivedTimelineStopRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            // 좌측 수직 레일 + 번호/체크 배지
+            // 좌측 수직 레일 + 번호/체크/건너뜀 배지
             VStack(spacing: 0) {
                 ZStack {
                     Circle()
-                        .fill(record.isCompleted ? Color.green : Color(uiColor: .tertiarySystemFill))
+                        .fill(railCircleFillColor)
                         .frame(width: 26, height: 26)
 
                     if record.isCompleted {
                         Image(systemName: "checkmark")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.white)
+                    } else if record.isSkipped {
+                        Image(systemName: "forward.end.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
                     } else {
                         Text("\(record.stopOrder)")
                             .font(.caption2.weight(.bold))
@@ -832,7 +858,16 @@ private struct ArchivedTimelineStopRow: View {
 
                             Text(record.category.title)
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(record.category.tintColor)
+                                .foregroundStyle(record.isSkipped ? .secondary : record.category.tintColor)
+
+                            if record.isSkipped {
+                                Text("건너뜀")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color(uiColor: .systemGray5), in: Capsule())
+                            }
 
                             if !record.formattedTimeRange.isEmpty {
                                 Text("· \(record.formattedTimeRange)")
@@ -845,17 +880,17 @@ private struct ArchivedTimelineStopRow: View {
 
                         Text(record.placeName)
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(record.isSkipped ? .secondary : .primary)
 
                         Text(record.missionContent)
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(record.isSkipped ? .tertiary : .secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
                     Spacer(minLength: 4)
 
-                    if let onTapPhoto {
+                    if !record.isSkipped, let onTapPhoto {
                         Button(action: onTapPhoto) {
                             ArchivedPhotoThumbnailView(
                                 relativePath: record.photoRelativePath,
@@ -871,7 +906,7 @@ private struct ArchivedTimelineStopRow: View {
                     }
                 }
 
-                // 완료자 및 AI 코멘트 기록
+                // 완료자 · 건너뜀 기록 및 AI 코멘트
                 if record.isCompleted {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
@@ -883,6 +918,15 @@ private struct ArchivedTimelineStopRow: View {
                             Text(completedByLabel)
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.green)
+
+                            if record.isPhotoOnlyVerified {
+                                Text("사진 단독 인증")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.indigo)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Color.indigo.opacity(0.12), in: Capsule())
+                            }
 
                             if let time = record.formattedCompletedTime {
                                 Text("· \(time)")
@@ -906,10 +950,52 @@ private struct ArchivedTimelineStopRow: View {
                         }
                     }
                     .padding(.top, 2)
+                } else if record.isSkipped {
+                    HStack(spacing: 5) {
+                        Image(systemName: "forward.end.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+
+                        Text(skippedByLabel)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+
+                        if let reason = record.skipReason, !reason.isEmpty {
+                            Text("· \(reason)")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if let time = record.formattedSkippedTime {
+                            Text("· \(time)")
+                                .font(.caption2.weight(.medium))
+                                .fontDesign(.monospaced)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        Color(uiColor: .tertiarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                    .padding(.top, 2)
                 }
             }
             .padding(.bottom, isLast ? 0 : 18)
         }
+    }
+
+    private var railCircleFillColor: Color {
+        if record.isCompleted {
+            return .green
+        }
+        if record.isSkipped {
+            return Color(uiColor: .systemGray5)
+        }
+        return Color(uiColor: .tertiarySystemFill)
     }
 
     private var completedByLabel: String {
@@ -917,5 +1003,12 @@ private struct ArchivedTimelineStopRow: View {
             return "\(actor)님 미션 완료"
         }
         return "미션 완료"
+    }
+
+    private var skippedByLabel: String {
+        if let actor = record.skippedBy, !actor.isEmpty {
+            return "\(actor)님 건너뜀"
+        }
+        return "건너뛴 장소"
     }
 }

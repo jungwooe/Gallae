@@ -10,6 +10,7 @@ struct TripRecapSlideshowView: View {
     let members: [RoomMember]
     let missions: [RoomMission]
     let verificationComments: [UUID: String]
+    let verificationModes: [UUID: MissionVerificationMode]
     let currentMemberName: String
     let mediaStorage: any MissionMediaStoring
     let onTripFinished: (() -> Void)?
@@ -49,6 +50,7 @@ struct TripRecapSlideshowView: View {
         members: [RoomMember] = [],
         missions: [RoomMission],
         verificationComments: [UUID: String],
+        verificationModes: [UUID: MissionVerificationMode] = [:],
         currentMemberName: String,
         mediaStorage: any MissionMediaStoring = LocalMissionMediaStorage.shared,
         onTripFinished: (() -> Void)? = nil
@@ -57,9 +59,18 @@ struct TripRecapSlideshowView: View {
         self.members = members
         self.missions = missions
         self.verificationComments = verificationComments
+        self.verificationModes = verificationModes
         self.currentMemberName = currentMemberName
         self.mediaStorage = mediaStorage
         self.onTripFinished = onTripFinished
+    }
+
+    private var completedMissions: [RoomMission] {
+        RecapMediaFilter.eligibleMissionsForRecap(from: missions)
+    }
+
+    private var skippedMissions: [RoomMission] {
+        missions.filter(\.isSkipped)
     }
 
     var body: some View {
@@ -225,10 +236,10 @@ struct TripRecapSlideshowView: View {
 
     private var emptySlidesCard: some View {
         ContentUnavailableView {
-            Label("아직 모인 인증 사진이 없어요", systemImage: "photo.stack.fill")
+            Label(emptySlidesTitle, systemImage: "photo.stack.fill")
                 .font(.headline.weight(.bold))
         } description: {
-            Text("현장 미션 인증을 통과하거나 보관함에서 여행 사진을 추가하면\n음악과 트랜지션이 담긴 추억 리캡 영상을 만들어 드려요.")
+            Text(emptySlidesDescription)
                 .font(.footnote)
         } actions: {
             HStack(spacing: 10) {
@@ -247,18 +258,22 @@ struct TripRecapSlideshowView: View {
                 }
                 .buttonStyle(.tactileSelection)
 
-                Button {
-                    haptics.playRandomRoll()
-                    Task { await generateSampleSeoulPostcards() }
-                } label: {
-                    Label("샘플 엽서로 체험", systemImage: "sparkles")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                #if DEBUG
+                if !completedMissions.isEmpty {
+                    Button {
+                        haptics.playRandomRoll()
+                        Task { await generateSampleSeoulPostcards() }
+                    } label: {
+                        Label("완료 미션 샘플 엽서", systemImage: "sparkles")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.tactileSelection)
                 }
-                .buttonStyle(.tactileSelection)
+                #endif
             }
         }
         .padding(.vertical, 18)
@@ -270,16 +285,44 @@ struct TripRecapSlideshowView: View {
         )
     }
 
+    private var emptySlidesTitle: String {
+        if !skippedMissions.isEmpty && completedMissions.isEmpty {
+            return "완료된 인증 사진이 0장이에요"
+        }
+        return "아직 모인 인증 사진이 없어요"
+    }
+
+    private var emptySlidesDescription: String {
+        if !skippedMissions.isEmpty && completedMissions.isEmpty {
+            return "건너뛴 장소 \(skippedMissions.count)곳은 리캡에서 자동으로 제외돼요.\n사진이 없어 리캡 영상을 생성할 수 없지만, 여행을 종료해 기록함에 안전하게 저장할 수 있어요."
+        }
+        if !skippedMissions.isEmpty {
+            return "건너뛴 장소 \(skippedMissions.count)곳은 리캡에서 자동으로 제외돼요.\n완료된 미션의 사진을 추가하면 음악과 트랜지션이 담긴 추억 리캡 영상을 만들어 드려요."
+        }
+        return "현장 미션 인증을 통과하거나 보관함에서 여행 사진을 추가하면\n음악과 트랜지션이 담긴 추억 리캡 영상을 만들어 드려요."
+    }
+
     // MARK: - 2. 썸네일 필름 스트립 + 사진 추가
 
     private var thumbnailStripSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("추억 사진 \(slides.count)장")
-                    .font(.caption.weight(.bold).smallCaps())
-                    .fontDesign(.rounded)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("추억 사진 \(slides.count)장")
+                        .font(.caption.weight(.bold).smallCaps())
+                        .fontDesign(.rounded)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+
+                    if !skippedMissions.isEmpty {
+                        Text("건너뛴 \(skippedMissions.count)곳 제외")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                    }
+                }
 
                 Spacer()
 
@@ -591,6 +634,30 @@ struct TripRecapSlideshowView: View {
                 )
             }
 
+            if slides.isEmpty && !isLoadingSlides {
+                HStack(alignment: .top, spacing: 9) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+
+                    Text(
+                        skippedMissions.isEmpty
+                            ? "완료된 인증 사진이 0장이라 리캡 영상을 생성할 수 없어요. 사진을 추가하거나 아래 버튼으로 여행을 마무리해 주세요."
+                            : "건너뛴 \(skippedMissions.count)곳을 제외하면 리캡에 담을 완료 사진이 0장이에요. 사진을 추가하거나 영상 저장 없이 여행을 마무리할 수 있어요."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color(.tertiarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+            }
+
             Button {
                 Task { await exportAndSaveMP4() }
             } label: {
@@ -659,35 +726,33 @@ struct TripRecapSlideshowView: View {
         defer { isLoadingSlides = false }
 
         do {
-            let records = try await mediaStorage.loadPhotoRecords(for: room.id)
+            let rawRecords = try await mediaStorage.loadPhotoRecords(for: room.id)
+            // 건너뛴(skipped) 미션에 속한 미디어는 자동 제외
+            let eligibleRecords = RecapMediaFilter.eligiblePhotoRecords(from: rawRecords, missions: missions)
             var loaded: [RecapSlideItem] = []
-            for record in records {
+            for record in eligibleRecords {
                 if let data = try? await mediaStorage.loadPhotoData(for: record),
+                   !data.isEmpty,
                    let image = UIImage(data: data) {
                     loaded.append(RecapSlideItem(record: record, image: image))
                 }
             }
 
-            if loaded.isEmpty {
-                // 완료된 미션이 있다면 샘플 서울 엽서 카드를 자동 생성해 즉시 슬라이드쇼 미리보기 제공
-                let completedMissions = missions.filter(\.isCompleted)
-                let seedMissions = completedMissions.isEmpty ? Array(missions.prefix(3)) : completedMissions
-                if !seedMissions.isEmpty {
-                    loaded = buildSampleSlides(from: seedMissions)
-                }
-            }
-
+            // 완료된 인증 사진이 0장일 때는 리캡을 임의 생성하지 않고 안내 문구를 표시
             slides = loaded
             currentIndex = 0
             slideProgress = 0
             if !slides.isEmpty && isPlaying {
                 audioPlayer.play(track: selectedMusic)
+            } else {
+                audioPlayer.stop()
             }
         } catch {
             errorInfo = AppErrorMapper.map(error, context: "추억 사진 불러오기")
         }
     }
 
+    #if DEBUG
     private func buildSampleSlides(from targetMissions: [RoomMission]) -> [RecapSlideItem] {
         targetMissions.enumerated().map { idx, mission in
             let image = SampleRecapCardRenderer.renderPostcardImage(
@@ -717,7 +782,8 @@ struct TripRecapSlideshowView: View {
     }
 
     private func generateSampleSeoulPostcards() async {
-        let seedMissions = Array(missions.prefix(4))
+        // 건너뛴(skipped) 미션을 제외하고 실제 완료(completed) 미션만으로 샘플 슬라이드 구성
+        let seedMissions = Array(completedMissions.prefix(4))
         guard !seedMissions.isEmpty else { return }
         let generated = buildSampleSlides(from: seedMissions)
         withAnimation(uiPopSpring) {
@@ -728,6 +794,7 @@ struct TripRecapSlideshowView: View {
         }
         audioPlayer.play(track: selectedMusic)
     }
+    #endif
 
     private func importPickedPhotos(_ items: [PhotosPickerItem]) async {
         isImportingPhotos = true
@@ -735,6 +802,13 @@ struct TripRecapSlideshowView: View {
             isImportingPhotos = false
             selectedPickerItems = []
         }
+
+        let candidateMissions: [RoomMission] = {
+            if !completedMissions.isEmpty {
+                return completedMissions
+            }
+            return missions.filter { !$0.isSkipped }
+        }()
 
         var newlyAdded: [RecapSlideItem] = []
         for (idx, item) in items.enumerated() {
@@ -745,18 +819,20 @@ struct TripRecapSlideshowView: View {
                     maxPixelSize: 1280,
                     compressionQuality: 0.84
                 )
-                let fallbackMission = missions[(slides.count + idx) % max(1, missions.count)]
+                let fallbackMission = candidateMissions.isEmpty
+                    ? nil
+                    : candidateMissions[(slides.count + idx) % candidateMissions.count]
                 let record = MissionPhotoRecord(
                     id: UUID(),
                     roomId: room.id,
-                    missionId: fallbackMission.id,
-                    dayNumber: fallbackMission.dayNumber,
-                    stopOrder: fallbackMission.stopOrder,
-                    placeId: fallbackMission.placeId,
-                    placeName: fallbackMission.placeName,
-                    category: fallbackMission.category,
-                    missionContent: fallbackMission.missionContent,
-                    aiComment: verificationComments[fallbackMission.id] ?? "직접 담아낸 소중한 서울 여행 스냅!",
+                    missionId: fallbackMission?.id ?? UUID(),
+                    dayNumber: fallbackMission?.dayNumber ?? 1,
+                    stopOrder: fallbackMission?.stopOrder ?? (slides.count + idx + 1),
+                    placeId: fallbackMission?.placeId ?? room.regionSlug,
+                    placeName: fallbackMission?.placeName ?? room.regionName,
+                    category: fallbackMission?.category ?? .attraction,
+                    missionContent: fallbackMission?.missionContent ?? "직접 담아낸 서울 여행 스냅",
+                    aiComment: fallbackMission.flatMap { verificationComments[$0.id] } ?? "직접 담아낸 소중한 서울 여행 스냅!",
                     capturedBy: currentMemberName,
                     capturedAt: Date(),
                     storageKey: "",
@@ -837,7 +913,8 @@ struct TripRecapSlideshowView: View {
     }
 
     private func exportAndSaveMP4() async {
-        guard !slides.isEmpty, !isExporting else { return }
+        let validSlides = RecapMediaFilter.eligibleSlides(from: slides, missions: missions)
+        guard !validSlides.isEmpty, !isExporting else { return }
         isExporting = true
         exportProgress = 0
         errorInfo = nil
@@ -845,8 +922,8 @@ struct TripRecapSlideshowView: View {
         defer { isExporting = false }
 
         do {
-            let exportInputs: [RecapVideoExporter.ExportSlideInput] = slides.compactMap { slide in
-                guard let jpeg = slide.image.jpegData(compressionQuality: 0.88) else { return nil }
+            let exportInputs: [RecapVideoExporter.ExportSlideInput] = validSlides.compactMap { slide in
+                guard let jpeg = slide.image.jpegData(compressionQuality: 0.88), !jpeg.isEmpty else { return nil }
                 return RecapVideoExporter.ExportSlideInput(
                     placeName: slide.record.placeName,
                     regionName: room.regionName,
@@ -856,6 +933,9 @@ struct TripRecapSlideshowView: View {
                     capturedBy: slide.record.capturedBy,
                     jpegData: jpeg
                 )
+            }
+            guard !exportInputs.isEmpty else {
+                throw RecapExportError.emptySlides
             }
 
             let videoURL = try await RecapVideoExporter.shared.exportRecapMP4(
@@ -933,8 +1013,9 @@ struct TripRecapSlideshowView: View {
             room: room,
             members: resolvedMembers,
             missions: missions,
-            slides: slides,
+            slides: RecapMediaFilter.eligibleSlides(from: slides, missions: missions),
             verificationComments: verificationComments,
+            verificationModes: verificationModes,
             recapVideoURL: recapVideoURL,
             transition: recapVideoURL != nil ? selectedTransition : nil,
             musicTrack: recapVideoURL != nil ? selectedMusic : nil,

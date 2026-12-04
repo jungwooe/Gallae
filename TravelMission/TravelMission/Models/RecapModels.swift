@@ -115,3 +115,42 @@ nonisolated enum RecapMusicTrack: String, CaseIterable, Identifiable, Sendable {
 
     var hasAudio: Bool { self != .silent }
 }
+
+// MARK: - 리캡 미디어 필터링 정책 (`skipped` 미션 자동 제외)
+
+nonisolated enum RecapMediaFilter: Sendable {
+    /// `skipped` 상태 미션에 연결된 사진 레코드를 자동으로 제외하고 정렬된 유효 사진 레코드만 반환합니다.
+    static func eligiblePhotoRecords(
+        from records: [MissionPhotoRecord],
+        missions: [RoomMission]
+    ) -> [MissionPhotoRecord] {
+        let skippedMissionIDs = Set(missions.filter(\.isSkipped).map(\.id))
+        return records
+            .filter { !skippedMissionIDs.contains($0.missionId) }
+            .sorted { ($0.dayNumber, $0.stopOrder, $0.capturedAt) < ($1.dayNumber, $1.stopOrder, $1.capturedAt) }
+    }
+
+    /// 이미 로드된 `RecapSlideItem` 배열에서 `skipped` 미션 항목을 제거합니다.
+    static func eligibleSlides(
+        from slides: [RecapSlideItem],
+        missions: [RoomMission]
+    ) -> [RecapSlideItem] {
+        let skippedMissionIDs = Set(missions.filter(\.isSkipped).map(\.id))
+        return slides.filter { !skippedMissionIDs.contains($0.record.missionId) }
+    }
+
+    /// 리캡 생성 대상이 될 수 있는 완료(`completed`) 미션만 반환합니다 (`skipped`/`pending` 제외).
+    static func eligibleMissionsForRecap(from missions: [RoomMission]) -> [RoomMission] {
+        missions
+            .filter(\.isCompleted)
+            .sorted { ($0.dayNumber, $0.stopOrder) < ($1.dayNumber, $1.stopOrder) }
+    }
+
+    /// 완료된 미션 사진이 1장 이상 있는지 여부 (0장이면 리캡 생성 대신 안내 문구 표시).
+    static func canGenerateRecap(
+        photoRecords: [MissionPhotoRecord],
+        missions: [RoomMission]
+    ) -> Bool {
+        !eligiblePhotoRecords(from: photoRecords, missions: missions).isEmpty
+    }
+}

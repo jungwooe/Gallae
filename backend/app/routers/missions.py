@@ -81,6 +81,7 @@ async def _extract_verification_input(request: Request) -> MissionVerificationIn
             place_name=str(form_dict["place_name"]) if form_dict.get("place_name") else None,
             place_category=str(form_dict["place_category"]) if form_dict.get("place_category") else None,
             is_large_venue=_parse_optional_bool(form_dict.get("is_large_venue")),
+            photo_only_fallback=bool(_parse_optional_bool(form_dict.get("photo_only_fallback"))),
         )
 
     try:
@@ -108,6 +109,7 @@ async def _extract_verification_input(request: Request) -> MissionVerificationIn
         place_name=payload.place_name,
         place_category=payload.place_category,
         is_large_venue=payload.is_large_venue,
+        photo_only_fallback=payload.photo_only_fallback,
     )
 
 
@@ -144,6 +146,7 @@ async def _extract_verification_input(request: Request) -> MissionVerificationIn
                             "place_id": {"type": "string"},
                             "place_name": {"type": "string"},
                             "is_large_venue": {"type": "boolean"},
+                            "photo_only_fallback": {"type": "boolean", "default": False},
                         },
                     }
                 },
