@@ -44,7 +44,12 @@ struct RouteStartTimeAndShareFormatterTests {
         )
 
         let text = RouteShareFormatter.format(route: route, startTime: "14:00")
+        let subject = RouteShareFormatter.shareSubject(for: route)
 
+        #expect(subject.contains("[Gallae]"))
+        #expect(!subject.localizedCaseInsensitiveContains("TravelMission"))
+        #expect(text.contains("✨ Gallae AI 추천 동선"))
+        #expect(!text.localizedCaseInsensitiveContains("TravelMission"))
         #expect(text.contains("서촌·부암동"))
         #expect(text.contains("14:00"))
         #expect(text.contains("대중교통"))
@@ -71,6 +76,10 @@ struct RouteStartTimeAndShareFormatterTests {
         let text = RouteShareFormatter.format(route: route, startTime: "14:00")
         let subject = RouteShareFormatter.shareSubject(for: route)
 
+        #expect(subject.contains("[Gallae]"))
+        #expect(!subject.localizedCaseInsensitiveContains("TravelMission"))
+        #expect(text.contains("✨ Gallae AI 추천 동선"))
+        #expect(!text.localizedCaseInsensitiveContains("TravelMission"))
         #expect(subject.contains("1박 2일"))
         #expect(text.contains("1박 2일"))
         #expect(text.contains("자동차"))

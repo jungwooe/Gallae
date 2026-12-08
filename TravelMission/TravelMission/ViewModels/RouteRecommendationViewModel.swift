@@ -28,7 +28,7 @@ final class RouteRecommendationViewModel {
     var roomCreationErrorMessage: String?
 
     private var excludedPlaceIDsByDay: [Int: Set<String>] = [:]
-    private let routeService: any RoutePlanning
+    let routeService: any RoutePlanning
     let roomService: any RoomServicing
     private let activeRoomStore: ActiveRoomStore
     private let haptics = HapticsManager.shared
@@ -79,6 +79,11 @@ final class RouteRecommendationViewModel {
 
     var shareSubject: String {
         RouteShareFormatter.shareSubject(for: route)
+    }
+
+    /// 2인 이상 여행에서만 '방장 대표 기록 모드' 보조 진입 옵션을 제공합니다.
+    var supportsHostProxyMode: Bool {
+        route.partySize.isMultiPerson
     }
 
     func selectDay(at index: Int) {
@@ -299,6 +304,14 @@ final class RouteRecommendationViewModel {
     func enterMissionBoard(session: RoomSession) {
         activeRoomStore.save(session: session)
         activeRoomSession = session
+    }
+
+    /// 동행자가 앱을 설치하지 않은 경우 6자리 코드·QR 대기를 건너뛰고 방장 대표 기록 모드로 즉시 진입합니다.
+    func enterMissionBoardInHostProxyMode(session: RoomSession) {
+        let proxySession = session.withHostProxyMode(true)
+        inviteSheetSession = nil
+        activeRoomStore.save(session: proxySession)
+        activeRoomSession = proxySession
     }
 
     private func showToast(_ notice: SwapToastNotice) {

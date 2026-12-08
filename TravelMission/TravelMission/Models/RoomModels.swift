@@ -57,13 +57,26 @@ nonisolated struct TravelRoom: Identifiable, Codable, Hashable, Sendable {
         case createdAt = "created_at"
     }
 
-    /// iOS 커스텀 URL 스킴 (`travelmission://join?code=XXXXXX`)
+    /// iOS 커스텀 URL 스킴 (`gallae://join?code=XXXXXX`)
     var inviteURL: URL {
-        URL(string: "travelmission://join?code=\(inviteCode)")!
+        URL(string: "gallae://join?code=\(inviteCode)")!
     }
 
     var inviteURLString: String {
-        "travelmission://join?code=\(inviteCode)"
+        "gallae://join?code=\(inviteCode)"
+    }
+
+    /// 여행 중 스팟 교체 등으로 갱신된 동선(`RoutePlan`)을 반영한 사본을 반환합니다.
+    func replacingItinerary(_ newItinerary: RoutePlan) -> TravelRoom {
+        TravelRoom(
+            id: id,
+            inviteCode: inviteCode,
+            regionSlug: regionSlug,
+            regionName: regionName,
+            itinerary: newItinerary,
+            status: status,
+            createdAt: createdAt
+        )
     }
 
     /// 가독성 높은 6자리 초대 코드 생성 (혼동 문자 0/O/1/I 제외)
@@ -82,9 +95,12 @@ nonisolated struct TravelRoom: Identifiable, Codable, Hashable, Sendable {
         return String(String.UnicodeScalarView(filtered).prefix(6))
     }
 
-    /// `travelmission://join?code=XXXXXX` URL에서 6자리 초대 코드 추출
+    /// `gallae://join?code=XXXXXX` (및 하위 호환 `travelmission://`) URL에서 6자리 초대 코드 추출
     static func extractInviteCode(from url: URL) -> String? {
-        guard url.scheme?.lowercased() == "travelmission" else { return nil }
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "gallae" || scheme == "travelmission" else {
+            return nil
+        }
         if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let code = components.queryItems?.first(where: { $0.name.lowercased() == "code" })?.value {
             let sanitized = sanitizeInviteCode(code)
@@ -331,6 +347,33 @@ nonisolated struct RoomMission: Identifiable, Codable, Hashable, Sendable {
         )
     }
 
+    /// 진행 대기(`pending`) 상태의 미션 슬롯을 새 장소와 사진 미션으로 교체한 사본을 반환합니다.
+    func replaced(with stop: RouteStopItem, missionContent: String? = nil) -> RoomMission {
+        let resolvedContent: String
+        if let missionContent, !missionContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedContent = missionContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            resolvedContent = MissionPromptCatalog.prompt(for: stop)
+        }
+        return RoomMission(
+            id: id,
+            roomId: roomId,
+            dayNumber: dayNumber,
+            stopOrder: stopOrder,
+            placeId: stop.place.id,
+            placeName: stop.place.name,
+            category: stop.place.category,
+            missionContent: resolvedContent,
+            status: .pending,
+            isCompleted: false,
+            completedBy: nil,
+            completedAt: nil,
+            skipReason: nil,
+            skippedBy: nil,
+            skippedAt: nil
+        )
+    }
+
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ko_KR")
@@ -395,8 +438,36 @@ nonisolated struct RoomSession: Identifiable, Hashable, Sendable {
     let missions: [RoomMission]
     let currentMember: RoomMember
     let connectionMode: RoomConnectionMode
+    let isHostProxyMode: Bool
+
+    init(
+        room: TravelRoom,
+        members: [RoomMember],
+        missions: [RoomMission],
+        currentMember: RoomMember,
+        connectionMode: RoomConnectionMode,
+        isHostProxyMode: Bool = false
+    ) {
+        self.room = room
+        self.members = members
+        self.missions = missions
+        self.currentMember = currentMember
+        self.connectionMode = connectionMode
+        self.isHostProxyMode = isHostProxyMode
+    }
 
     var id: UUID { room.id }
+
+    func withHostProxyMode(_ enabled: Bool) -> RoomSession {
+        RoomSession(
+            room: room,
+            members: members,
+            missions: missions,
+            currentMember: currentMember,
+            connectionMode: connectionMode,
+            isHostProxyMode: enabled
+        )
+    }
 }
 
 // MARK: - Realtime 이벤트

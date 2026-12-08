@@ -21,6 +21,11 @@ protocol RoomServicing: Sendable {
         reason: String?,
         skippedBy: String?
     ) async throws -> RoomMission
+    func swapMissionPlace(
+        mission: RoomMission,
+        replacementStop: RouteStopItem,
+        updatedItinerary: RoutePlan
+    ) async throws -> RoomMission
 
     func subscribe(roomId: UUID) -> AsyncStream<RoomRealtimeEvent>
 
@@ -61,7 +66,10 @@ enum CompanionRoomError: LocalizedError, Sendable {
         case .serverError(let statusCode, let message):
             statusCode >= 500
                 ? "동행자 방 연결이 잠시 지연되고 있어요. 잠시 후 다시 시도해 주세요."
-                : (message.isEmpty ? "동행자 방 정보를 불러오지 못했어요." : "동행자 방 정보를 불러오지 못했어요. \(message)")
+                : AppErrorMapper.sanitizeUserFacingMessage(
+                    message,
+                    fallback: AppErrorMapper.defaultSyncFallbackMessage
+                )
         }
     }
 }
@@ -216,6 +224,38 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
             reason: resolvedReason,
             skippedBy: resolvedActor,
             skippedAt: Date()
+        )
+    }
+
+    func swapMissionPlace(
+        mission: RoomMission,
+        replacementStop: RouteStopItem,
+        updatedItinerary: RoutePlan
+    ) async throws -> RoomMission {
+        let replacementMissionContent = MissionPromptCatalog.prompt(for: replacementStop)
+
+        if config.isConfigured {
+            let updatedMission = try await patchSupabaseSwappedMission(
+                missionId: mission.id,
+                replacementStop: replacementStop,
+                missionContent: replacementMissionContent
+            )
+            // 동행자 복원 및 일정 동기화를 위해 rooms.itinerary_json도 함께 갱신 (실패해도 미션 교체는 유지)
+            do {
+                try await patchSupabaseRoomItinerary(roomId: mission.roomId, itinerary: updatedItinerary)
+            } catch {
+                #if DEBUG
+                print("[Supabase][DEBUG] rooms.itinerary_json 보조 갱신 실패(무시): \(error)")
+                #endif
+            }
+            return updatedMission
+        }
+
+        return await mockStore.swapMissionPlace(
+            mission: mission,
+            replacementStop: replacementStop,
+            missionContent: replacementMissionContent,
+            updatedItinerary: updatedItinerary
         )
     }
 
@@ -502,7 +542,8 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
             members: allMembers,
             missions: missions,
             currentMember: resolvedMember,
-            connectionMode: .supabaseLive
+            connectionMode: .supabaseLive,
+            isHostProxyMode: record.isHostProxyMode
         )
     }
 
@@ -636,6 +677,55 @@ final class CompanionRoomService: RoomServicing, @unchecked Sendable {
             throw CompanionRoomError.serverError(statusCode: 404, message: "대상 미션을 찾지 못했습니다.")
         }
         return first
+    }
+
+    private func patchSupabaseSwappedMission(
+        missionId: UUID,
+        replacementStop: RouteStopItem,
+        missionContent: String
+    ) async throws -> RoomMission {
+        let payload = SwapMissionPatchPayload(
+            placeId: replacementStop.place.id,
+            placeName: replacementStop.place.name,
+            category: replacementStop.place.category,
+            missionContent: missionContent
+        )
+        let request = try makeSupabaseRequest(
+            path: "room_missions",
+            queryItems: [
+                URLQueryItem(name: "id", value: "eq.\(missionId.uuidString.lowercased())"),
+                URLQueryItem(name: "select", value: "*")
+            ],
+            method: "PATCH",
+            prefer: "return=representation",
+            body: try SupabaseJSONCodec.encoder.encode(payload)
+        )
+        let updated = try await perform(request, as: [RoomMission].self)
+        guard let first = updated.first else {
+            throw CompanionRoomError.serverError(statusCode: 404, message: "교체할 미션을 찾지 못했습니다.")
+        }
+        return first
+    }
+
+    private func patchSupabaseRoomItinerary(
+        roomId: UUID,
+        itinerary: RoutePlan
+    ) async throws {
+        let payload = UpdateRoomItineraryPayload(itinerary: itinerary)
+        let request = try makeSupabaseRequest(
+            path: "rooms",
+            queryItems: [
+                URLQueryItem(name: "id", value: "eq.\(roomId.uuidString.lowercased())"),
+                URLQueryItem(name: "select", value: "id")
+            ],
+            method: "PATCH",
+            prefer: "return=minimal",
+            body: try SupabaseJSONCodec.encoder.encode(payload)
+        )
+        let (_, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw CompanionRoomError.temporarySupabaseOutage
+        }
     }
 }
 
@@ -862,6 +952,50 @@ private nonisolated struct SkipMissionPatchPayload: Encodable, Sendable {
             try container.encodeNil(forKey: .skippedBy)
         }
         try container.encode(skippedAt, forKey: .skippedAt)
+    }
+}
+
+private nonisolated struct SwapMissionPatchPayload: Encodable, Sendable {
+    let placeId: String
+    let placeName: String
+    let category: PlaceCategory
+    let missionContent: String
+
+    enum CodingKeys: String, CodingKey {
+        case placeId = "place_id"
+        case placeName = "place_name"
+        case category
+        case missionContent = "mission_content"
+        case status
+        case isCompleted = "is_completed"
+        case completedBy = "completed_by"
+        case completedAt = "completed_at"
+        case skipReason = "skip_reason"
+        case skippedBy = "skipped_by"
+        case skippedAt = "skipped_at"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(placeId, forKey: .placeId)
+        try container.encode(placeName, forKey: .placeName)
+        try container.encode(category.rawValue, forKey: .category)
+        try container.encode(missionContent, forKey: .missionContent)
+        try container.encode(RoomMissionStatus.pending.rawValue, forKey: .status)
+        try container.encode(false, forKey: .isCompleted)
+        try container.encodeNil(forKey: .completedBy)
+        try container.encodeNil(forKey: .completedAt)
+        try container.encodeNil(forKey: .skipReason)
+        try container.encodeNil(forKey: .skippedBy)
+        try container.encodeNil(forKey: .skippedAt)
+    }
+}
+
+private nonisolated struct UpdateRoomItineraryPayload: Encodable, Sendable {
+    let itinerary: RoutePlan
+
+    enum CodingKeys: String, CodingKey {
+        case itinerary = "itinerary_json"
     }
 }
 
@@ -1169,7 +1303,8 @@ actor MockRoomStore {
                 members: stored.members,
                 missions: stored.missions,
                 currentMember: member,
-                connectionMode: .mockLocal
+                connectionMode: .mockLocal,
+                isHostProxyMode: record.isHostProxyMode
             )
         }
 
@@ -1181,7 +1316,7 @@ actor MockRoomStore {
             )
             roomsById[cachedSession.room.id] = restored
             roomIdByInviteCode[cachedSession.room.inviteCode] = cachedSession.room.id
-            return cachedSession
+            return cachedSession.withHostProxyMode(cachedSession.isHostProxyMode || record.isHostProxyMode)
         }
 
         if let existingId = roomIdByInviteCode[record.inviteCode], let stored = roomsById[existingId] {
@@ -1194,7 +1329,8 @@ actor MockRoomStore {
                 members: stored.members,
                 missions: stored.missions,
                 currentMember: member,
-                connectionMode: .mockLocal
+                connectionMode: .mockLocal,
+                isHostProxyMode: record.isHostProxyMode
             )
         }
 
@@ -1245,6 +1381,26 @@ actor MockRoomStore {
         if var stored = roomsById[mission.roomId],
            let idx = stored.missions.firstIndex(where: { $0.id == mission.id }) {
             stored.missions[idx] = updated
+            roomsById[mission.roomId] = stored
+        }
+
+        broadcast(roomId: mission.roomId, event: .missionUpdated(updated))
+        return updated
+    }
+
+    func swapMissionPlace(
+        mission: RoomMission,
+        replacementStop: RouteStopItem,
+        missionContent: String,
+        updatedItinerary: RoutePlan
+    ) -> RoomMission {
+        let updated = mission.replaced(with: replacementStop, missionContent: missionContent)
+
+        if var stored = roomsById[mission.roomId] {
+            stored.room = stored.room.replacingItinerary(updatedItinerary)
+            if let idx = stored.missions.firstIndex(where: { $0.id == mission.id }) {
+                stored.missions[idx] = updated
+            }
             roomsById[mission.roomId] = stored
         }
 
@@ -1354,6 +1510,20 @@ struct PreviewRoomService: RoomServicing {
         )
     }
 
+    func swapMissionPlace(
+        mission: RoomMission,
+        replacementStop: RouteStopItem,
+        updatedItinerary: RoutePlan
+    ) async throws -> RoomMission {
+        let content = MissionPromptCatalog.prompt(for: replacementStop)
+        return await MockRoomStore.shared.swapMissionPlace(
+            mission: mission,
+            replacementStop: replacementStop,
+            missionContent: content,
+            updatedItinerary: updatedItinerary
+        )
+    }
+
     func subscribe(roomId: UUID) -> AsyncStream<RoomRealtimeEvent> {
         AsyncStream { continuation in
             continuation.yield(.connectionStateChanged(.mockLocal))
@@ -1372,7 +1542,7 @@ struct PreviewRoomService: RoomServicing {
         )
     }
 
-    static func sampleSession() -> RoomSession {
+    static func sampleSession(isHostProxyMode: Bool = false) -> RoomSession {
         let route = LocalRouteFallbackPlanner.previewSampleRoute(
             transport: .publicTransit,
             duration: .oneNightTwoDays,
@@ -1394,15 +1564,16 @@ struct PreviewRoomService: RoomServicing {
         var missions = MissionPromptCatalog.buildMissions(roomId: roomId, route: route)
         if !missions.isEmpty {
             missions[0].isCompleted = true
-            missions[0].completedBy = "지민"
+            missions[0].completedBy = isHostProxyMode ? "정우" : "지민"
             missions[0].completedAt = Date().addingTimeInterval(-300)
         }
         return RoomSession(
             room: room,
-            members: [me, friend],
+            members: isHostProxyMode ? [me] : [me, friend],
             missions: missions,
             currentMember: me,
-            connectionMode: .mockLocal
+            connectionMode: .mockLocal,
+            isHostProxyMode: isHostProxyMode
         )
     }
 }

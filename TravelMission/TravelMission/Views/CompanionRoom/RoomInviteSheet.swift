@@ -7,6 +7,7 @@ struct RoomInviteSheet: View {
     let session: RoomSession
     let primaryActionTitle: String?
     let onPrimaryAction: (() -> Void)?
+    let onHostProxyAction: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
@@ -21,11 +22,17 @@ struct RoomInviteSheet: View {
     init(
         session: RoomSession,
         primaryActionTitle: String? = "실시간 미션 보드 입장하기",
-        onPrimaryAction: (() -> Void)? = nil
+        onPrimaryAction: (() -> Void)? = nil,
+        onHostProxyAction: (() -> Void)? = nil
     ) {
         self.session = session
         self.primaryActionTitle = primaryActionTitle
         self.onPrimaryAction = onPrimaryAction
+        self.onHostProxyAction = onHostProxyAction
+    }
+
+    private var showsHostProxyOption: Bool {
+        session.room.itinerary.partySize.isMultiPerson && onHostProxyAction != nil
     }
 
     private var qrImage: UIImage? {
@@ -76,30 +83,40 @@ struct RoomInviteSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if let primaryActionTitle, let onPrimaryAction {
-                    VStack(spacing: 0) {
-                        Button {
-                            haptics.playSuccessConfirm()
-                            dismiss()
-                            onPrimaryAction()
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(primaryActionTitle)
-                                    .font(.headline)
-                                Image(systemName: "arrow.right")
-                                    .font(.subheadline.weight(.semibold))
-                                    .accessibilityHidden(true)
+                if primaryActionTitle != nil && onPrimaryAction != nil || showsHostProxyOption {
+                    VStack(spacing: 10) {
+                        if let primaryActionTitle, let onPrimaryAction {
+                            Button {
+                                haptics.playSuccessConfirm()
+                                dismiss()
+                                onPrimaryAction()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Text(primaryActionTitle)
+                                        .font(.headline)
+                                    Image(systemName: "arrow.right")
+                                        .font(.subheadline.weight(.semibold))
+                                        .accessibilityHidden(true)
+                                }
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: 540)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 15)
+                                .background(
+                                    Color.accentColor,
+                                    in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                )
                             }
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: 540)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 15)
-                            .background(
-                                Color.accentColor,
-                                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            )
+                            .buttonStyle(.tactileSelection)
                         }
-                        .buttonStyle(.tactileSelection)
+
+                        if showsHostProxyOption, let onHostProxyAction {
+                            HostProxyModeEntryButton {
+                                haptics.playSuccessConfirm()
+                                dismiss()
+                                onHostProxyAction()
+                            }
+                        }
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 12)
@@ -305,7 +322,7 @@ struct RoomInviteSheet: View {
 
             ShareLink(
                 item: session.room.inviteURL,
-                subject: Text("[\(session.room.regionName)] TravelMission 동행자 초대"),
+                subject: Text("[\(session.room.regionName)] Gallae 동행자 초대"),
                 message: Text(
                     "\(session.room.regionName) 여행 미션 보드에 초대할게요! 초대 코드: \(session.room.inviteCode) (\(session.room.inviteURLString))"
                 )
@@ -371,11 +388,50 @@ struct RoomInviteSheet: View {
     }
 }
 
-#Preview("초대 시트 (라이트)") {
+// MARK: - 동행자 앱 미설치 시 방장 대표 기록 모드 보조 버튼
+
+private struct HostProxyModeEntryButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "person.crop.circle.badge.checkmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+
+                Text("동행자가 앱이 없나요? 방장이 대표로 기록하기")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: 540)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(
+                Color(.secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1)
+            }
+        }
+        .buttonStyle(.tactileSelection)
+        .accessibilityLabel("동행자가 앱이 없나요? 방장이 대표로 기록하기")
+        .accessibilityHint("초대 코드와 QR 공유 대기를 건너뛰고 대표 기록 모드로 즉시 미션 보드에 입장합니다")
+    }
+}
+
+#Preview("초대 시트 (2인 이상 · 대표 기록 버튼 포함)") {
     RoomInviteSheet(
         session: PreviewRoomService.sampleSession(),
         primaryActionTitle: "실시간 미션 보드 입장하기",
-        onPrimaryAction: {}
+        onPrimaryAction: {},
+        onHostProxyAction: {}
     )
 }
 

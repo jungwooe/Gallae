@@ -222,13 +222,17 @@ struct RouteRecommendationView: View {
                 primaryActionTitle: "실시간 미션 보드 입장하기",
                 onPrimaryAction: {
                     viewModel.enterMissionBoard(session: session)
-                }
+                },
+                onHostProxyAction: viewModel.supportsHostProxyMode ? {
+                    viewModel.enterMissionBoardInHostProxyMode(session: session)
+                } : nil
             )
         }
         .navigationDestination(item: $viewModel.activeRoomSession) { session in
             MissionBoardView(
                 session: session,
                 roomService: viewModel.roomService,
+                routeService: viewModel.routeService,
                 onExitRoom: {
                     viewModel.activeRoomSession = nil
                     onReturnHome?()

@@ -169,9 +169,10 @@ struct OnboardingView: View {
                     .foregroundStyle(activeAccent)
                     .accessibilityHidden(true)
 
-                Text("TRAVELMISSION")
+                Text("GALLAE")
                     .font(.caption.weight(.bold))
                     .fontDesign(.monospaced)
+                    .tracking(1.2)
                     .foregroundStyle(.secondary)
             }
 
@@ -249,7 +250,7 @@ struct OnboardingView: View {
                 )
             }
             .buttonStyle(.tactileSelection)
-            .accessibilityLabel(isLastPage ? "TravelMission 시작하기" : "다음 온보딩 페이지로 이동")
+            .accessibilityLabel(isLastPage ? "Gallae 시작하기" : "다음 온보딩 페이지로 이동")
         }
     }
 

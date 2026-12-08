@@ -1120,9 +1120,10 @@ private struct RecapHeroCanvas: View {
                 .padding(.top, 14)
 
                 HStack {
-                    Text("TRAVELMISSION · \(regionName)")
+                    Text("GALLAE · \(regionName)")
                         .font(.caption2.weight(.bold))
                         .fontDesign(.monospaced)
+                        .tracking(0.8)
                         .foregroundStyle(.white.opacity(0.86))
 
                     Spacer()

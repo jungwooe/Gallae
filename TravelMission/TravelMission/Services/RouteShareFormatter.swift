@@ -4,9 +4,9 @@ import Foundation
 nonisolated enum RouteShareFormatter {
     static func shareSubject(for route: RoutePlan) -> String {
         if route.totalDays > 1 {
-            return "[TravelMission] \(route.regionName) \(route.duration.title) 추천 코스"
+            return "[Gallae] \(route.regionName) \(route.duration.title) 추천 코스"
         }
-        return "[TravelMission] \(route.regionName) 추천 여행 코스"
+        return "[Gallae] \(route.regionName) 추천 여행 코스"
     }
 
     static func format(
@@ -59,7 +59,7 @@ nonisolated enum RouteShareFormatter {
         }
 
         lines.append("")
-        lines.append("✨ TravelMission AI 추천 동선")
+        lines.append("✨ Gallae AI 추천 동선")
         return lines.joined(separator: "\n")
     }
 

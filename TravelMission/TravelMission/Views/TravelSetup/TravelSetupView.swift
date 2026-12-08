@@ -192,6 +192,7 @@ struct TravelSetupView: View {
             MissionBoardView(
                 session: session,
                 roomService: viewModel.roomService,
+                routeService: viewModel.routeService,
                 onExitRoom: {
                     viewModel.joinedRoomSession = nil
                 }
@@ -519,13 +520,22 @@ private struct ResumeActiveTripBanner: View {
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.tertiary)
 
-                        Text(record.inviteCode)
-                            .font(.caption.weight(.bold))
-                            .fontDesign(.monospaced)
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        if record.isHostProxyMode {
+                            Text("대표 기록 모드")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.indigo)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.indigo.opacity(0.12), in: Capsule())
+                        } else {
+                            Text(record.inviteCode)
+                                .font(.caption.weight(.bold))
+                                .fontDesign(.monospaced)
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        }
                     }
                 }
 

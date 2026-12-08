@@ -163,6 +163,10 @@ enum PartySize: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var id: String { rawValue }
 
+    nonisolated var isMultiPerson: Bool {
+        self != .solo
+    }
+
     nonisolated var title: String {
         switch self {
         case .solo: "1인"

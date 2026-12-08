@@ -416,7 +416,7 @@ enum SampleRecapCardRenderer {
                 .foregroundColor: UIColor.white.withAlphaComponent(0.75),
                 .paragraphStyle: paragraph
             ]
-            NSString(string: "SPOT #\(String(format: "%02d", orderIndex + 1)) · TRAVELMISSION").draw(
+            NSString(string: "SPOT #\(String(format: "%02d", orderIndex + 1)) · GALLAE").draw(
                 in: CGRect(x: 64, y: size.height - 130, width: size.width - 128, height: 34),
                 withAttributes: badgeAttrs
             )

@@ -11,15 +11,17 @@ struct RealtimeActivityBanner: Identifiable, Equatable {
 
 @Observable
 final class MissionBoardViewModel {
-    let room: TravelRoom
+    private(set) var room: TravelRoom
     let currentMember: RoomMember
     let connectionMode: RoomConnectionMode
+    private(set) var isHostProxyMode: Bool
 
     private(set) var members: [RoomMember]
     private(set) var missions: [RoomMission]
     private(set) var connectionState: RealtimeConnectionState
     var selectedDayNumber: Int
     private(set) var updatingMissionIDs: Set<UUID> = []
+    private(set) var swappingMissionIDs: Set<UUID> = []
     private(set) var activityBanner: RealtimeActivityBanner?
     private(set) var celebrationTrigger: Int = 0
     private(set) var companionSyncTrigger: Int = 0
@@ -30,7 +32,9 @@ final class MissionBoardViewModel {
     private(set) var savedPhotoCount: Int = 0
     private(set) var syncErrorInfo: UserFriendlyErrorInfo?
 
+    private var excludedPlaceIDsByDay: [Int: Set<String>] = [:]
     private let roomService: any RoomServicing
+    private let routeService: any RoutePlanning
     let mediaStorage: any MissionMediaStoring
     private let activeRoomStore: ActiveRoomStore
     private let haptics = HapticsManager.shared
@@ -40,17 +44,20 @@ final class MissionBoardViewModel {
     init(
         session: RoomSession,
         roomService: any RoomServicing = CompanionRoomService.shared,
+        routeService: any RoutePlanning = RouteAPIService(),
         mediaStorage: any MissionMediaStoring = LocalMissionMediaStorage.shared,
         activeRoomStore: ActiveRoomStore = .shared
     ) {
         self.room = session.room
         self.currentMember = session.currentMember
         self.connectionMode = session.connectionMode
+        self.isHostProxyMode = session.isHostProxyMode
         self.members = session.members
         self.missions = session.missions.sorted { ($0.dayNumber, $0.stopOrder) < ($1.dayNumber, $1.stopOrder) }
         self.connectionState = session.connectionMode == .mockLocal ? .mockLocal : .connecting
         self.selectedDayNumber = session.room.itinerary.days.first?.dayNumber ?? 1
         self.roomService = roomService
+        self.routeService = routeService
         self.mediaStorage = mediaStorage
         self.activeRoomStore = activeRoomStore
     }
@@ -63,8 +70,19 @@ final class MissionBoardViewModel {
             members: members,
             missions: missions,
             currentMember: currentMember,
-            connectionMode: connectionMode
+            connectionMode: connectionMode,
+            isHostProxyMode: isHostProxyMode
         )
+    }
+
+    func canSwapMission(_ mission: RoomMission) -> Bool {
+        mission.isPending
+    }
+
+    func setHostProxyMode(_ enabled: Bool) {
+        guard isHostProxyMode != enabled else { return }
+        isHostProxyMode = enabled
+        activeRoomStore.updateSnapshot(from: currentSessionSnapshot)
     }
 
     var availableDays: [DayRoute] {
@@ -324,6 +342,120 @@ final class MissionBoardViewModel {
         }
     }
 
+    // MARK: - 여행 중 대기(`pending`) 스팟 즉시 교체
+
+    func swapMission(_ mission: RoomMission) async {
+        guard
+            canSwapMission(mission),
+            !updatingMissionIDs.contains(mission.id),
+            !swappingMissionIDs.contains(mission.id)
+        else { return }
+
+        guard
+            let dayIndex = room.itinerary.days.firstIndex(where: { $0.dayNumber == mission.dayNumber })
+        else {
+            syncErrorInfo = UserFriendlyErrorInfo(
+                title: "대체 장소를 찾지 못했어요",
+                message: "현재 일정 정보를 불러오지 못해 장소를 교체할 수 없어요. 잠시 후 다시 시도해 주세요.",
+                isRetryable: false
+            )
+            haptics.playErrorShake()
+            return
+        }
+
+        let day = room.itinerary.days[dayIndex]
+        guard
+            let stopIndex = day.stops.firstIndex(where: { $0.place.id == mission.placeId })
+                ?? day.stops.firstIndex(where: { $0.order == mission.stopOrder })
+        else {
+            syncErrorInfo = UserFriendlyErrorInfo(
+                title: "대체 장소를 찾지 못했어요",
+                message: "대상 스팟 정보를 찾지 못했어요. 보드를 새로고침한 뒤 다시 시도해 주세요.",
+                isRetryable: true
+            )
+            pendingRetryAction = { [weak self] in
+                await self?.refreshLatestRoomState()
+            }
+            haptics.playErrorShake()
+            return
+        }
+
+        updatingMissionIDs.insert(mission.id)
+        swappingMissionIDs.insert(mission.id)
+        defer {
+            updatingMissionIDs.remove(mission.id)
+            swappingMissionIDs.remove(mission.id)
+        }
+
+        haptics.playRandomRoll()
+
+        let previousRoom = room
+        var excluded = excludedPlaceIDsByDay[mission.dayNumber, default: []]
+        excluded.insert(mission.placeId)
+        for existing in missions where existing.dayNumber == mission.dayNumber {
+            excluded.insert(existing.placeId)
+        }
+
+        do {
+            let swapResult = try await routeService.swapPlace(
+                in: day,
+                routeMeta: room.itinerary,
+                targetIndex: stopIndex,
+                excludedPlaceIDs: Array(excluded)
+            )
+
+            guard
+                let replacementStop = swapResult.updatedDay.stops.indices.contains(stopIndex)
+                    ? swapResult.updatedDay.stops[stopIndex]
+                    : swapResult.updatedDay.stops.first(where: { $0.place.id == swapResult.replacement.id })
+            else {
+                throw RouteAPIError.noAlternativeFound
+            }
+
+            let updatedItinerary = room.itinerary.replacingDay(at: dayIndex, with: swapResult.updatedDay)
+            let optimisticMission = mission.replaced(with: replacementStop)
+
+            room = previousRoom.replacingItinerary(updatedItinerary)
+            applyMissionUpdate(optimisticMission, isRemoteEvent: false)
+
+            let confirmed = try await roomService.swapMissionPlace(
+                mission: mission,
+                replacementStop: replacementStop,
+                updatedItinerary: updatedItinerary
+            )
+
+            excludedPlaceIDsByDay[mission.dayNumber, default: []].insert(mission.placeId)
+            verificationComments.removeValue(forKey: mission.id)
+            verificationModes.removeValue(forKey: mission.id)
+            softLockPassedMissionIDs.remove(mission.id)
+            photoOnlyMissionIDs.remove(mission.id)
+
+            applyMissionUpdate(confirmed, isRemoteEvent: false)
+            syncErrorInfo = nil
+            pendingRetryAction = nil
+            haptics.playSuccessConfirm()
+
+            let reasonSubtitle = swapResult.candidates.first?.reason
+                ?? "새 장소와 사진 미션으로 즉시 교체되었어요"
+            showBanner(
+                RealtimeActivityBanner(
+                    iconName: "arrow.triangle.2.circlepath.circle.fill",
+                    title: "\(mission.placeName) → \(confirmed.placeName)",
+                    subtitle: reasonSubtitle,
+                    isCompanionEvent: false
+                )
+            )
+        } catch {
+            room = previousRoom
+            applyMissionUpdate(mission, isRemoteEvent: false)
+            syncErrorInfo = AppErrorMapper.map(error, context: "장소 교체")
+            pendingRetryAction = { [weak self] in
+                await self?.swapMission(mission)
+            }
+            haptics.playErrorShake()
+        }
+    }
+
     // MARK: - GPS + AI 사진 미션 인증 통과 후 실시간 완료 반영 & 추억 사진 저장
 
     func completeMissionAfterVerification(
@@ -506,6 +638,13 @@ final class MissionBoardViewModel {
             let skippedByOther = updated.isSkipped
                 && previous?.isSkipped != true
                 && updated.skippedBy != currentMember.nickname
+            let swappedPlace = previous != nil
+                && previous?.placeId != updated.placeId
+                && updated.isPending
+
+            if swappedPlace {
+                syncLocalItineraryForSwappedMission(updated)
+            }
 
             applyMissionUpdate(updated, isRemoteEvent: true)
 
@@ -534,6 +673,17 @@ final class MissionBoardViewModel {
                         isCompanionEvent: true
                     )
                 )
+            } else if swappedPlace, !swappingMissionIDs.contains(updated.id), let previous {
+                haptics.playCompanionSyncPulse()
+                companionSyncTrigger += 1
+                showBanner(
+                    RealtimeActivityBanner(
+                        iconName: "arrow.triangle.2.circlepath.circle.fill",
+                        title: "\(previous.placeName) → \(updated.placeName)",
+                        subtitle: "동행자가 방문 장소와 미션을 교체했어요",
+                        isCompanionEvent: true
+                    )
+                )
             }
 
         case .missionInserted(let inserted):
@@ -558,6 +708,46 @@ final class MissionBoardViewModel {
                 }
             }
         }
+    }
+
+    private func syncLocalItineraryForSwappedMission(_ updated: RoomMission) {
+        guard
+            let dayIndex = room.itinerary.days.firstIndex(where: { $0.dayNumber == updated.dayNumber }),
+            let replacementPlace = RoutePlace.seedPlace(by: updated.placeId)
+        else { return }
+
+        let day = room.itinerary.days[dayIndex]
+        guard let stopIndex = day.stops.firstIndex(where: { $0.order == updated.stopOrder }) else { return }
+        guard day.stops[stopIndex].place.id != replacementPlace.id else { return }
+
+        var newStops = day.stops
+        let oldStop = newStops[stopIndex]
+        newStops[stopIndex] = RouteStopItem(
+            order: oldStop.order,
+            place: replacementPlace,
+            arrivalTime: oldStop.arrivalTime,
+            departureTime: oldStop.departureTime,
+            travelMinutesFromPrev: oldStop.travelMinutesFromPrev,
+            distanceKmFromPrev: oldStop.distanceKmFromPrev,
+            travelModeFromPrev: oldStop.travelModeFromPrev,
+            slotLabel: oldStop.slotLabel,
+            recommendedMission: updated.missionContent
+        )
+        let updatedDay = DayRoute(
+            dayNumber: day.dayNumber,
+            dayTitle: day.dayTitle,
+            regionSlug: day.regionSlug,
+            regionName: day.regionName,
+            totalDistanceKm: day.totalDistanceKm,
+            totalTravelMinutes: day.totalTravelMinutes,
+            totalStayMinutes: day.totalStayMinutes,
+            transitHopCount: day.transitHopCount,
+            solverStatus: day.solverStatus,
+            stops: newStops,
+            routePolyline: newStops.map { RouteCoordinatePoint(lat: $0.place.lat, lng: $0.place.lng) }
+        )
+        let updatedItinerary = room.itinerary.replacingDay(at: dayIndex, with: updatedDay)
+        room = room.replacingItinerary(updatedItinerary)
     }
 
     private func applyMissionUpdate(_ updated: RoomMission, isRemoteEvent: Bool) {

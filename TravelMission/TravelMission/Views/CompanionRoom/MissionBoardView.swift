@@ -20,6 +20,7 @@ struct MissionBoardView: View {
     init(
         session: RoomSession,
         roomService: any RoomServicing = CompanionRoomService.shared,
+        routeService: any RoutePlanning = RouteAPIService(),
         verificationService: any MissionVerifying = MissionVerificationAPIService.shared,
         mediaStorage: any MissionMediaStoring = LocalMissionMediaStorage.shared,
         onExitRoom: (() -> Void)? = nil
@@ -30,6 +31,7 @@ struct MissionBoardView: View {
             initialValue: MissionBoardViewModel(
                 session: session,
                 roomService: roomService,
+                routeService: routeService,
                 mediaStorage: mediaStorage
             )
         )
@@ -44,6 +46,8 @@ struct MissionBoardView: View {
                         regionName: viewModel.selectedDayRoute?.regionName ?? viewModel.room.regionName,
                         inviteCode: viewModel.room.inviteCode,
                         connectionState: viewModel.connectionState,
+                        isHostProxyMode: viewModel.isHostProxyMode,
+                        partySizeTitle: viewModel.room.itinerary.partySize.title,
                         members: viewModel.members,
                         currentMemberName: viewModel.currentMember.nickname,
                         completedCount: viewModel.completedCountForSelectedDay,
@@ -87,6 +91,7 @@ struct MissionBoardView: View {
                                 mission: activeMission,
                                 stopDetail: activeStop,
                                 isUpdating: viewModel.updatingMissionIDs.contains(activeMission.id),
+                                isSwapping: viewModel.swappingMissionIDs.contains(activeMission.id),
                                 onNavigate: viewModel.navigationDestination(for: activeMission).map { destination in
                                     {
                                         HapticsManager.shared.playSelectionTick()
@@ -98,6 +103,11 @@ struct MissionBoardView: View {
                                         mission: activeMission,
                                         stopDetail: activeStop
                                     )
+                                },
+                                onSwap: {
+                                    Task {
+                                        await viewModel.swapMission(activeMission)
+                                    }
                                 },
                                 onSkip: {
                                     HapticsManager.shared.playSelectionTick()
@@ -123,6 +133,7 @@ struct MissionBoardView: View {
                                 completedCount: viewModel.completedCountForSelectedDay,
                                 skippedCount: viewModel.skippedCountForSelectedDay,
                                 isTripCompleted: viewModel.isTripCompleted,
+                                isHostProxyMode: viewModel.isHostProxyMode,
                                 nextUnfinishedDay: viewModel.nextUnfinishedDayNumber,
                                 celebrationTrigger: viewModel.celebrationTrigger,
                                 onSelectNextDay: { nextDay in
@@ -142,10 +153,11 @@ struct MissionBoardView: View {
                         }
                     }
                     .animation(heroSwapSpring, value: viewModel.activeMission?.id)
+                    .animation(heroSwapSpring, value: viewModel.activeMission?.placeId)
                     .animation(heroSwapSpring, value: viewModel.isSelectedDayCompleted)
 
-                    // 3. 로컬 Mock 모드 실시간 동행자 완료 시뮬레이션 바 (Supabase 미연동 시 즉시 테스트용)
-                    if viewModel.connectionMode == .mockLocal, viewModel.activeMission != nil {
+                    // 3. 로컬 Mock 모드 실시간 동행자 완료 시뮬레이션 바 (Supabase 미연동 · 일반 동행 방 전용)
+                    if viewModel.connectionMode == .mockLocal, !viewModel.isHostProxyMode, viewModel.activeMission != nil {
                         MockCompanionSimulatorBar(
                             onSimulate: {
                                 Task {
@@ -195,7 +207,7 @@ struct MissionBoardView: View {
                 .zIndex(12)
         }
         .animation(heroSwapSpring, value: viewModel.activityBanner)
-        .navigationTitle("실시간 미션 보드")
+        .navigationTitle(viewModel.isHostProxyMode ? "미션 보드" : "실시간 미션 보드")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -205,13 +217,24 @@ struct MissionBoardView: View {
                     Label("추억 리캡", systemImage: "film.stack")
                 }
 
-                Button {
-                    inviteSheetSession = viewModel.currentSessionSnapshot
-                } label: {
-                    Label("동행자 초대", systemImage: "qrcode")
+                if !viewModel.isHostProxyMode {
+                    Button {
+                        inviteSheetSession = viewModel.currentSessionSnapshot
+                    } label: {
+                        Label("동행자 초대", systemImage: "qrcode")
+                    }
                 }
 
                 Menu {
+                    Button {
+                        HapticsManager.shared.playSelectionTick()
+                        inviteSheetSession = viewModel.currentSessionSnapshot
+                    } label: {
+                        Label("초대 코드 · QR 확인", systemImage: "qrcode")
+                    }
+
+                    Divider()
+
                     Button(role: .destructive) {
                         HapticsManager.shared.playSelectionTick()
                         showLeaveRoomDialog = true
@@ -435,6 +458,7 @@ struct MissionBoardView: View {
                             stopDetail: stop,
                             isActive: isActive,
                             isUpdating: viewModel.updatingMissionIDs.contains(mission.id),
+                            isSwapping: viewModel.swappingMissionIDs.contains(mission.id),
                             aiComment: viewModel.verificationComments[mission.id],
                             isSoftLockPassed: viewModel.softLockPassedMissionIDs.contains(mission.id),
                             isPhotoOnlyVerified: viewModel.photoOnlyMissionIDs.contains(mission.id),
@@ -449,6 +473,11 @@ struct MissionBoardView: View {
                                     mission: mission,
                                     stopDetail: stop
                                 )
+                            },
+                            onSwap: {
+                                Task {
+                                    await viewModel.swapMission(mission)
+                                }
                             },
                             onSkip: {
                                 HapticsManager.shared.playSelectionTick()
@@ -500,6 +529,8 @@ private struct MissionProgressHeaderCard: View {
     let regionName: String
     let inviteCode: String
     let connectionState: RealtimeConnectionState
+    let isHostProxyMode: Bool
+    let partySizeTitle: String
     let members: [RoomMember]
     let currentMemberName: String
     let completedCount: Int
@@ -519,11 +550,11 @@ private struct MissionProgressHeaderCard: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(connectionState.isLive ? Color.green : Color.orange)
+                            .fill(isHostProxyMode ? Color.indigo : (connectionState.isLive ? Color.green : Color.orange))
                             .frame(width: 7, height: 7)
                             .accessibilityHidden(true)
 
-                        Text(connectionState.statusText)
+                        Text(isHostProxyMode ? "방장이 대표로 기록 중" : connectionState.statusText)
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
@@ -535,23 +566,27 @@ private struct MissionProgressHeaderCard: View {
 
                 Spacer(minLength: 8)
 
-                Button(action: onTapInvite) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "qrcode")
-                            .font(.caption.weight(.semibold))
-                            .accessibilityHidden(true)
+                if isHostProxyMode {
+                    HostProxyModeBadge()
+                } else {
+                    Button(action: onTapInvite) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "qrcode")
+                                .font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
 
-                        Text(inviteCode)
-                            .font(.footnote.weight(.bold))
-                            .fontDesign(.monospaced)
+                            Text(inviteCode)
+                                .font(.footnote.weight(.bold))
+                                .fontDesign(.monospaced)
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
                     }
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .buttonStyle(.tactileSelection)
+                    .accessibilityLabel("방 코드 \(inviteCode), 초대 시트 열기")
                 }
-                .buttonStyle(.tactileSelection)
-                .accessibilityLabel("방 코드 \(inviteCode), 초대 시트 열기")
             }
 
             // 참여 동행자 아바타 칩 스트립
@@ -586,6 +621,25 @@ private struct MissionProgressHeaderCard: View {
                         .padding(.leading, 4)
                         .padding(.trailing, 9)
                         .padding(.vertical, 4)
+                        .background(
+                            Color(.tertiarySystemGroupedBackground),
+                            in: Capsule()
+                        )
+                    }
+
+                    if isHostProxyMode {
+                        HStack(spacing: 4) {
+                            Image(systemName: "person.2.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.indigo)
+                                .accessibilityHidden(true)
+
+                            Text("\(partySizeTitle) · 대표 기록")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
                         .background(
                             Color(.tertiarySystemGroupedBackground),
                             in: Capsule()
@@ -683,20 +737,47 @@ private struct MissionProgressHeaderCard: View {
     }
 }
 
+// MARK: - 1.5 대표 기록 모드 간결 뱃지
+
+private struct HostProxyModeBadge: View {
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "person.crop.circle.badge.checkmark")
+                .font(.caption.weight(.semibold))
+                .accessibilityHidden(true)
+
+            Text("대표 기록 모드")
+                .font(.caption.weight(.bold))
+        }
+        .foregroundStyle(.indigo)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.indigo.opacity(0.12), in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.indigo.opacity(0.26), lineWidth: 0.8)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("대표 기록 모드 활성화됨, 우측 상단 더보기 메뉴에서 초대 코드를 확인할 수 있습니다")
+    }
+}
+
 // MARK: - 2. 현재 도전 중인 '다음 미션' 히어로 카드
 
 private struct ActiveMissionHeroCard: View {
     let mission: RoomMission
     let stopDetail: RouteStopItem?
     let isUpdating: Bool
+    let isSwapping: Bool
     let onNavigate: (() -> Void)?
     let onVerify: () -> Void
+    let onSwap: () -> Void
     let onSkip: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Label("지금 도전할 미션", systemImage: "flag.fill")
+                Label(isSwapping ? "장소 교체 중" : "지금 도전할 미션", systemImage: isSwapping ? "arrow.triangle.2.circlepath" : "flag.fill")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 10)
@@ -721,16 +802,29 @@ private struct ActiveMissionHeroCard: View {
 
                 Menu {
                     Button {
+                        onSwap()
+                    } label: {
+                        Label("다른 장소로 교체", systemImage: "arrow.triangle.2.circlepath")
+                    }
+
+                    Button {
                         onSkip()
                     } label: {
                         Label("이 장소 건너뛰기", systemImage: "forward.end.fill")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Circle())
+                    Group {
+                        if isSwapping {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
                 }
                 .disabled(isUpdating)
                 .accessibilityLabel("\(mission.placeName) 더보기 메뉴")
@@ -748,11 +842,13 @@ private struct ActiveMissionHeroCard: View {
                     Text(mission.placeName)
                         .font(.title3.weight(.bold))
                         .foregroundStyle(.primary)
+                        .contentTransition(.opacity)
                 }
 
                 Text(mission.missionContent)
                     .font(.body.weight(.medium))
                     .foregroundStyle(.primary)
+                    .contentTransition(.opacity)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
             }
@@ -786,7 +882,7 @@ private struct ActiveMissionHeroCard: View {
                                 .accessibilityHidden(true)
                         }
 
-                        Text("미션 인증하기")
+                        Text(isSwapping ? "장소 교체 중..." : "미션 인증하기")
                             .font(.headline)
                     }
                     .foregroundStyle(.white)
@@ -827,6 +923,7 @@ private struct DayCompletedCelebrationCard: View {
     let completedCount: Int
     let skippedCount: Int
     let isTripCompleted: Bool
+    let isHostProxyMode: Bool
     let nextUnfinishedDay: Int?
     let celebrationTrigger: Int
     let onSelectNextDay: (Int) -> Void
@@ -905,6 +1002,9 @@ private struct DayCompletedCelebrationCard: View {
                 return "완료 \(completedCount)곳 · 건너뜀 \(skippedCount)곳으로 일정을 마무리했어요. 이제 여행을 종료하고 리캡을 확인할 수 있어요."
             }
             return "완료 \(completedCount)곳 · 건너뜀 \(skippedCount)곳으로 오늘 일정을 마무리했어요."
+        }
+        if isHostProxyMode {
+            return "대표 기록 모드로 오늘 코스의 모든 미션을 성공적으로 완료했어요."
         }
         return "동행자와 함께 오늘 코스의 모든 미션을 성공적으로 완료했어요."
     }
@@ -1048,11 +1148,13 @@ private struct MissionTimelineCard: View {
     let stopDetail: RouteStopItem?
     let isActive: Bool
     let isUpdating: Bool
+    let isSwapping: Bool
     let aiComment: String?
     let isSoftLockPassed: Bool
     let isPhotoOnlyVerified: Bool
     let onNavigate: (() -> Void)?
     let onVerify: () -> Void
+    let onSwap: () -> Void
     let onSkip: () -> Void
     let onRestore: () -> Void
     let onToggle: () -> Void
@@ -1110,7 +1212,14 @@ private struct MissionTimelineCard: View {
                             in: Capsule()
                         )
 
-                    if mission.isSkipped {
+                    if isSwapping {
+                        Text("교체 중")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    } else if mission.isSkipped {
                         Text("건너뜀")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.secondary)
@@ -1131,6 +1240,12 @@ private struct MissionTimelineCard: View {
                     if mission.isPending || mission.isSkipped {
                         Menu {
                             if mission.isPending {
+                                Button {
+                                    onSwap()
+                                } label: {
+                                    Label("다른 장소로 교체", systemImage: "arrow.triangle.2.circlepath")
+                                }
+
                                 Button {
                                     onSkip()
                                 } label: {
@@ -1514,6 +1629,18 @@ private struct RealtimeActivityToast: View {
         MissionBoardView(
             session: PreviewRoomService.sampleSession(),
             roomService: PreviewRoomService(),
+            routeService: PreviewRouteAPIService(),
+            verificationService: PreviewMissionVerificationService()
+        )
+    }
+}
+
+#Preview("방장 대표 기록 모드") {
+    NavigationStack {
+        MissionBoardView(
+            session: PreviewRoomService.sampleSession(isHostProxyMode: true),
+            roomService: PreviewRoomService(),
+            routeService: PreviewRouteAPIService(),
             verificationService: PreviewMissionVerificationService()
         )
     }
@@ -1524,6 +1651,7 @@ private struct RealtimeActivityToast: View {
         MissionBoardView(
             session: PreviewRoomService.sampleSession(),
             roomService: PreviewRoomService(),
+            routeService: PreviewRouteAPIService(),
             verificationService: PreviewMissionVerificationService()
         )
     }

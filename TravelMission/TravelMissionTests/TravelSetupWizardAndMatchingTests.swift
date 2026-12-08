@@ -123,12 +123,28 @@ struct TravelSetupWizardAndMatchingTests {
     func inviteCodeSanitizationAndDeepLinkParsing() {
         #expect(TravelRoom.sanitizeInviteCode("ab-12 cd!99") == "AB12CD")
 
-        let validURL = URL(string: "travelmission://join?code=seoul1")!
+        let sampleRoom = TravelRoom(
+            id: UUID(),
+            inviteCode: "SEOUL1",
+            regionSlug: "seochon-buam",
+            regionName: "서촌·부암동",
+            itinerary: LocalRouteFallbackPlanner.previewSampleRoute(),
+            status: "active",
+            createdAt: Date()
+        )
+        #expect(sampleRoom.inviteURLString == "gallae://join?code=SEOUL1")
+        #expect(!sampleRoom.inviteURLString.localizedCaseInsensitiveContains("travelmission"))
+
+        let validURL = URL(string: "gallae://join?code=seoul1")!
         #expect(TravelRoom.extractInviteCode(from: validURL) == "SEOUL1")
+
+        let legacyURL = URL(string: "travelmission://join?code=seoul1")!
+        #expect(TravelRoom.extractInviteCode(from: legacyURL) == "SEOUL1")
 
         let wrongSchemeURL = URL(string: "https://example.com/join?code=SEOUL1")!
         #expect(TravelRoom.extractInviteCode(from: wrongSchemeURL) == nil)
 
+        #expect(TravelRoom.extractInviteCode(fromScannedPayload: "gallae://join?code=km72pq") == "KM72PQ")
         #expect(TravelRoom.extractInviteCode(fromScannedPayload: "travelmission://join?code=km72pq") == "KM72PQ")
         #expect(TravelRoom.extractInviteCode(fromScannedPayload: "short") == nil)
     }

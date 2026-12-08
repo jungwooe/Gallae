@@ -115,7 +115,7 @@ actor RecapVideoExporter {
         onProgress(0.84)
 
         let finalURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TravelMission_Recap_\(Int(Date().timeIntervalSince1970)).mp4")
+            .appendingPathComponent("Gallae_Recap_\(Int(Date().timeIntervalSince1970)).mp4")
         if FileManager.default.fileExists(atPath: finalURL.path) {
             try? FileManager.default.removeItem(at: finalURL)
         }
@@ -426,7 +426,7 @@ actor RecapVideoExporter {
             .font: UIFont.monospacedSystemFont(ofSize: 28, weight: .semibold),
             .foregroundColor: UIColor.white.withAlphaComponent(0.88)
         ]
-        NSString(string: "TRAVELMISSION · \(regionTitle)").draw(
+        NSString(string: "GALLAE · \(regionTitle)").draw(
             at: CGPoint(x: sideMargin, y: topMargin + 30),
             withAttributes: topTagAttrs
         )

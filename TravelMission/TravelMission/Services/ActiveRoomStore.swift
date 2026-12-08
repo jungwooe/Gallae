@@ -11,7 +11,55 @@ nonisolated struct ActiveRoomRecord: Codable, Hashable, Sendable {
     let nickname: String
     let isHost: Bool
     let connectionMode: RoomConnectionMode
+    let isHostProxyMode: Bool
     let savedAt: Date
+
+    init(
+        roomId: UUID,
+        inviteCode: String,
+        regionName: String,
+        regionSlug: String,
+        nickname: String,
+        isHost: Bool,
+        connectionMode: RoomConnectionMode,
+        isHostProxyMode: Bool = false,
+        savedAt: Date
+    ) {
+        self.roomId = roomId
+        self.inviteCode = inviteCode
+        self.regionName = regionName
+        self.regionSlug = regionSlug
+        self.nickname = nickname
+        self.isHost = isHost
+        self.connectionMode = connectionMode
+        self.isHostProxyMode = isHostProxyMode
+        self.savedAt = savedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case roomId
+        case inviteCode
+        case regionName
+        case regionSlug
+        case nickname
+        case isHost
+        case connectionMode
+        case isHostProxyMode
+        case savedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.roomId = try container.decode(UUID.self, forKey: .roomId)
+        self.inviteCode = try container.decode(String.self, forKey: .inviteCode)
+        self.regionName = try container.decode(String.self, forKey: .regionName)
+        self.regionSlug = try container.decode(String.self, forKey: .regionSlug)
+        self.nickname = try container.decode(String.self, forKey: .nickname)
+        self.isHost = try container.decode(Bool.self, forKey: .isHost)
+        self.connectionMode = try container.decode(RoomConnectionMode.self, forKey: .connectionMode)
+        self.isHostProxyMode = try container.decodeIfPresent(Bool.self, forKey: .isHostProxyMode) ?? false
+        self.savedAt = try container.decode(Date.self, forKey: .savedAt)
+    }
 }
 
 private nonisolated struct PersistedRoomSessionSnapshot: Codable, Sendable {
@@ -20,6 +68,7 @@ private nonisolated struct PersistedRoomSessionSnapshot: Codable, Sendable {
     let missions: [RoomMission]
     let currentMember: RoomMember
     let connectionMode: RoomConnectionMode
+    let isHostProxyMode: Bool
 
     init(session: RoomSession) {
         self.room = session.room
@@ -27,6 +76,26 @@ private nonisolated struct PersistedRoomSessionSnapshot: Codable, Sendable {
         self.missions = session.missions
         self.currentMember = session.currentMember
         self.connectionMode = session.connectionMode
+        self.isHostProxyMode = session.isHostProxyMode
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case room
+        case members
+        case missions
+        case currentMember
+        case connectionMode
+        case isHostProxyMode
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.room = try container.decode(TravelRoom.self, forKey: .room)
+        self.members = try container.decode([RoomMember].self, forKey: .members)
+        self.missions = try container.decode([RoomMission].self, forKey: .missions)
+        self.currentMember = try container.decode(RoomMember.self, forKey: .currentMember)
+        self.connectionMode = try container.decode(RoomConnectionMode.self, forKey: .connectionMode)
+        self.isHostProxyMode = try container.decodeIfPresent(Bool.self, forKey: .isHostProxyMode) ?? false
     }
 
     var asRoomSession: RoomSession {
@@ -35,7 +104,8 @@ private nonisolated struct PersistedRoomSessionSnapshot: Codable, Sendable {
             members: members,
             missions: missions,
             currentMember: currentMember,
-            connectionMode: connectionMode
+            connectionMode: connectionMode,
+            isHostProxyMode: isHostProxyMode
         )
     }
 }
@@ -72,6 +142,7 @@ final class ActiveRoomStore {
             nickname: session.currentMember.nickname,
             isHost: session.currentMember.isHost,
             connectionMode: session.connectionMode,
+            isHostProxyMode: session.isHostProxyMode,
             savedAt: Date()
         )
 
@@ -92,9 +163,26 @@ final class ActiveRoomStore {
     }
 
     func updateSnapshot(from session: RoomSession) {
-        guard activeRoom?.roomId == session.room.id else { return }
+        guard let currentRecord = activeRoom, currentRecord.roomId == session.room.id else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        if currentRecord.isHostProxyMode != session.isHostProxyMode {
+            let updatedRecord = ActiveRoomRecord(
+                roomId: currentRecord.roomId,
+                inviteCode: currentRecord.inviteCode,
+                regionName: currentRecord.regionName,
+                regionSlug: currentRecord.regionSlug,
+                nickname: currentRecord.nickname,
+                isHost: currentRecord.isHost,
+                connectionMode: currentRecord.connectionMode,
+                isHostProxyMode: session.isHostProxyMode,
+                savedAt: Date()
+            )
+            if let recordData = try? encoder.encode(updatedRecord) {
+                defaults.set(recordData, forKey: Keys.record)
+            }
+            activeRoom = updatedRecord
+        }
         if let snapshotData = try? encoder.encode(PersistedRoomSessionSnapshot(session: session)) {
             defaults.set(snapshotData, forKey: Keys.snapshot)
         }

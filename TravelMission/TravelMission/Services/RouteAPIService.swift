@@ -193,12 +193,25 @@ struct RouteAPIService: RoutePlanning {
             }
             return try JSONDecoder().decode(RouteSwapResult.self, from: data)
         } catch {
-            return try LocalRouteFallbackPlanner.swap(
-                in: day,
-                transport: routeMeta.transport,
-                excludedPlaceIDs: excludedPlaceIDs,
-                targetIndex: targetIndex
-            )
+            do {
+                return try LocalRouteFallbackPlanner.swap(
+                    in: day,
+                    transport: routeMeta.transport,
+                    excludedPlaceIDs: excludedPlaceIDs,
+                    targetIndex: targetIndex
+                )
+            } catch {
+                #if DEBUG
+                return try LocalRouteFallbackPlanner.debugOfflineSwap(
+                    in: day,
+                    transport: routeMeta.transport,
+                    excludedPlaceIDs: excludedPlaceIDs,
+                    targetIndex: targetIndex
+                )
+                #else
+                throw error
+                #endif
+            }
         }
     }
 }
@@ -500,6 +513,72 @@ enum LocalRouteFallbackPlanner {
             updatedDay: updatedDay
         )
     }
+
+    #if DEBUG
+    /// DEBUG 시뮬레이터 오프라인 테스트 전용: 백엔드 미실행 + 이동수단 제약으로 후보가 소진되었을 때도
+    /// 동일 권역·동일 카테고리(우선) 미사용 장소로 안전하게 교체 결과를 생성합니다 (Release 빌드 자동 제외).
+    static func debugOfflineSwap(
+        in day: DayRoute,
+        transport: TransportMode,
+        excludedPlaceIDs: [String],
+        targetIndex: Int
+    ) throws -> RouteSwapResult {
+        guard day.stops.indices.contains(targetIndex) else {
+            throw RouteAPIError.noAlternativeFound
+        }
+
+        let currentPlaces = day.stops.map(\.place)
+        let target = currentPlaces[targetIndex]
+        let currentIDs = Set(currentPlaces.map(\.id))
+        let excluded = Set(excludedPlaceIDs).union([target.id])
+
+        let regionPool = RoutePlace.seoulSeedPlacesByRegion[day.regionSlug]
+            ?? RoutePlace.seoulSeedPlacesByRegion["seochon-buamdong"]
+            ?? []
+        let unusedInDay = regionPool.filter { !currentIDs.contains($0.id) }
+
+        var candidatesPool = unusedInDay.filter { !excluded.contains($0.id) && $0.category == target.category }
+        if candidatesPool.isEmpty { candidatesPool = unusedInDay.filter { $0.category == target.category } }
+        if candidatesPool.isEmpty { candidatesPool = unusedInDay.filter { !excluded.contains($0.id) } }
+        if candidatesPool.isEmpty { candidatesPool = unusedInDay }
+
+        guard !candidatesPool.isEmpty else {
+            throw RouteAPIError.noAlternativeFound
+        }
+
+        let ranked = candidatesPool.map { candidate -> SwapCandidateItem in
+            let dist = ((distanceKm(from: target, to: candidate)) * 100).rounded() / 100
+            let reason = "같은 권역 추천 대체 장소 (기존 위치에서 \(String(format: "%.2f", dist))km)"
+            return SwapCandidateItem(place: candidate, detourKm: dist, reason: reason)
+        }
+        .sorted { $0.detourKm < $1.detourKm }
+
+        let replacement = ranked[0].place
+        var updated = currentPlaces
+        updated[targetIndex] = replacement
+
+        let dayStartMinutes = RouteStartTimePreset.parseMinutes(
+            day.stops.first?.arrivalTime ?? RouteStartTimePreset.defaultValue
+        )
+        let updatedDay = buildDayRoute(
+            dayNumber: day.dayNumber,
+            regionSlug: day.regionSlug,
+            overrideRegionName: day.regionName,
+            orderedPlaces: updated,
+            transport: transport,
+            startMinutes: dayStartMinutes,
+            solverStatus: "DEBUG_OFFLINE_SWAPPED"
+        )
+
+        return RouteSwapResult(
+            dayNumber: day.dayNumber,
+            replacedPlaceId: target.id,
+            replacement: replacement,
+            candidates: ranked,
+            updatedDay: updatedDay
+        )
+    }
+    #endif
 
     // MARK: - 내부 제약 헬퍼
 

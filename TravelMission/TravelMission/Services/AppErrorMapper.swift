@@ -10,7 +10,80 @@ nonisolated struct UserFriendlyErrorInfo: Equatable, Sendable {
 }
 
 nonisolated enum AppErrorMapper {
+    static let defaultSyncFallbackMessage = "일시적인 동기화 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
+    static let defaultGenericFallbackMessage = "일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
+
+    /// 서버/PostgREST/Supabase의 원시 JSON, 기술 오류 코드, 영문 스택 정보가 포함되어 있는지 판별합니다.
+    static func containsTechnicalErrorPayload(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        if trimmed.contains("{") || trimmed.contains("}") {
+            return true
+        }
+
+        let lowered = trimmed.lowercased()
+        let technicalMarkers: [String] = [
+            "\"code\":",
+            "\"code\" :",
+            "\"message\":",
+            "\"details\":",
+            "\"hint\":",
+            "\"error\":",
+            "\"detail\":",
+            "pgrst",
+            "postgrest",
+            "sqlstate",
+            "postgresql",
+            "postgres",
+            "schema cache",
+            "invalid jwt",
+            "row-level security",
+            "violates check constraint",
+            "violates unique constraint",
+            "duplicate key value",
+            "internal server error",
+            "bad gateway",
+            "service unavailable",
+            "traceback",
+            "stacktrace",
+            "error domain=",
+            "nsurlerrordomain",
+            "cfnetwork"
+        ]
+
+        return technicalMarkers.contains { lowered.contains($0) }
+    }
+
+    /// 원시 JSON·기술 코드가 포함된 오류 문자열을 사용자 친화적 한국어 안내로 안전하게 마스킹합니다.
+    static func sanitizeUserFacingMessage(_ raw: String, fallback: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fallback }
+        guard !containsTechnicalErrorPayload(trimmed) else { return fallback }
+        return trimmed
+    }
+
+    #if DEBUG
+    private static func logDebugDetails(_ error: Error, context: String) {
+        if let roomError = error as? CompanionRoomError,
+           case .serverError(let statusCode, let rawMessage) = roomError {
+            print("[AppErrorMapper][DEBUG] context=\(context) | CompanionRoomError.serverError(status=\(statusCode), raw=\(rawMessage))")
+            return
+        }
+        if let verifyError = error as? MissionVerificationAPIError,
+           case .serverError(let statusCode, let rawMessage) = verifyError {
+            print("[AppErrorMapper][DEBUG] context=\(context) | MissionVerificationAPIError.serverError(status=\(statusCode), raw=\(rawMessage))")
+            return
+        }
+        print("[AppErrorMapper][DEBUG] context=\(context) | type=\(String(reflecting: type(of: error))) | detail=\(error) | localized=\(error.localizedDescription)")
+    }
+    #endif
+
     static func map(_ error: Error, context: String = "요청 처리") -> UserFriendlyErrorInfo {
+        #if DEBUG
+        logDebugDetails(error, context: context)
+        #endif
+
         if let urlError = error as? URLError {
             switch urlError.code {
             case .notConnectedToInternet, .dataNotAllowed:
@@ -63,19 +136,22 @@ nonisolated enum AppErrorMapper {
             case .invalidImageFormat(let detail):
                 return UserFriendlyErrorInfo(
                     title: "이미지 형식을 확인해 주세요",
-                    message: detail.isEmpty
-                        ? "지원하지 않거나 손상된 사진 파일이에요. JPEG·PNG·HEIC 사진으로 다시 선택해 주세요."
-                        : detail,
+                    message: sanitizeUserFacingMessage(
+                        detail,
+                        fallback: "지원하지 않거나 손상된 사진 파일이에요. JPEG·PNG·HEIC 사진으로 다시 선택해 주세요."
+                    ),
                     isRetryable: false
                 )
             case .serverError(let statusCode, let message):
-                let retryable = statusCode >= 500 || statusCode == 429 || statusCode == 408
+                let retryable = statusCode >= 500 || statusCode == 429 || statusCode == 408 || containsTechnicalErrorPayload(message)
                 let fallbackMsg = statusCode >= 500
                     ? "인증 서버에 일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
-                    : "미션 인증 요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요."
+                    : (containsTechnicalErrorPayload(message)
+                        ? defaultSyncFallbackMessage
+                        : "미션 인증 요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.")
                 return UserFriendlyErrorInfo(
                     title: statusCode == 429 ? "잠시 요청이 몰렸어요" : "미션 인증 오류",
-                    message: message.isEmpty ? fallbackMsg : message,
+                    message: sanitizeUserFacingMessage(message, fallback: fallbackMsg),
                     isRetryable: retryable
                 )
             }
@@ -84,7 +160,10 @@ nonisolated enum AppErrorMapper {
         if let imageError = error as? MissionImageProcessingError {
             return UserFriendlyErrorInfo(
                 title: "사진을 처리할 수 없어요",
-                message: imageError.localizedDescription,
+                message: sanitizeUserFacingMessage(
+                    imageError.localizedDescription,
+                    fallback: "사진을 처리하는 중 문제가 발생했어요. 다른 사진으로 다시 시도해 주세요."
+                ),
                 isRetryable: false
             )
         }
@@ -94,27 +173,56 @@ nonisolated enum AppErrorMapper {
             case .invalidInviteCode, .emptyNickname, .roomNotFound:
                 return UserFriendlyErrorInfo(
                     title: "방 정보를 확인해 주세요",
-                    message: roomError.localizedDescription,
+                    message: sanitizeUserFacingMessage(
+                        roomError.localizedDescription,
+                        fallback: "방 정보를 확인하지 못했어요. 초대 코드를 다시 확인해 주세요."
+                    ),
                     isRetryable: false
                 )
             case .invalidRequest:
                 return UserFriendlyErrorInfo(
                     title: "방 연동 설정 오류",
-                    message: roomError.localizedDescription,
+                    message: sanitizeUserFacingMessage(
+                        roomError.localizedDescription,
+                        fallback: "동행자 방에 연결할 수 없어요. 잠시 후 다시 시도해 주세요."
+                    ),
                     isRetryable: false
                 )
             case .networkUnavailable, .timedOut, .temporarySupabaseOutage:
                 return UserFriendlyErrorInfo(
                     title: "실시간 동기화 서버가 일시적으로 불안정해요",
-                    message: roomError.localizedDescription,
+                    message: sanitizeUserFacingMessage(
+                        roomError.localizedDescription,
+                        fallback: defaultSyncFallbackMessage
+                    ),
                     isRetryable: true
                 )
-            case .serverError(let statusCode, _):
+            case .serverError(let statusCode, let rawMessage):
+                let fallbackMsg = statusCode >= 500
+                    ? "동행자 방 연결이 잠시 지연되고 있어요. 잠시 후 다시 시도해 주세요."
+                    : defaultSyncFallbackMessage
                 return UserFriendlyErrorInfo(
                     title: "동행자 방 동기화 오류",
                     message: statusCode >= 500
-                        ? "동행자 방 연결이 잠시 지연되고 있어요. 잠시 후 다시 시도해 주세요."
-                        : roomError.localizedDescription,
+                        ? fallbackMsg
+                        : sanitizeUserFacingMessage(rawMessage, fallback: fallbackMsg),
+                    isRetryable: true
+                )
+            }
+        }
+
+        if let routeError = error as? RouteAPIError {
+            switch routeError {
+            case .noAlternativeFound:
+                return UserFriendlyErrorInfo(
+                    title: "대체 장소를 찾지 못했어요",
+                    message: "같은 권역에서 조건에 맞는 추가 대체 장소를 찾지 못했어요. 필요하면 이 장소를 건너뛰어 보세요.",
+                    isRetryable: false
+                )
+            case .invalidURL, .invalidResponse:
+                return UserFriendlyErrorInfo(
+                    title: "장소 추천 연결 오류",
+                    message: defaultSyncFallbackMessage,
                     isRetryable: true
                 )
             }
@@ -129,7 +237,10 @@ nonisolated enum AppErrorMapper {
             }
             return UserFriendlyErrorInfo(
                 title: isPermissionError ? "사진 앨범 접근 권한 필요" : "영상 내보내기 오류",
-                message: exportError.localizedDescription,
+                message: sanitizeUserFacingMessage(
+                    exportError.localizedDescription,
+                    fallback: "영상을 내보내는 중 일시적인 문제가 발생했어요. 잠시 후 다시 시도해 주세요."
+                ),
                 isRetryable: !isPermissionError
             )
         }
@@ -137,7 +248,10 @@ nonisolated enum AppErrorMapper {
         if let mediaError = error as? MissionMediaStorageError {
             return UserFriendlyErrorInfo(
                 title: "추억 사진 저장 오류",
-                message: mediaError.localizedDescription,
+                message: sanitizeUserFacingMessage(
+                    mediaError.localizedDescription,
+                    fallback: "추억 사진을 저장하는 중 문제가 발생했어요. 잠시 후 다시 시도해 주세요."
+                ),
                 isRetryable: true
             )
         }
@@ -150,11 +264,12 @@ nonisolated enum AppErrorMapper {
             )
         }
 
+        let fallback = containsTechnicalErrorPayload(error.localizedDescription)
+            ? defaultSyncFallbackMessage
+            : defaultGenericFallbackMessage
         return UserFriendlyErrorInfo(
             title: "\(context) 중 문제가 발생했어요",
-            message: error.localizedDescription.isEmpty
-                ? "일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
-                : error.localizedDescription,
+            message: sanitizeUserFacingMessage(error.localizedDescription, fallback: fallback),
             isRetryable: true
         )
     }
